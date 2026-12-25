@@ -1,0 +1,47 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from .. import crud, schemas
+from ..database import get_db
+from ..deps import find_student
+
+router = APIRouter(prefix="/students", tags=["Students"])
+
+
+@router.post("", response_model=schemas.StudentResponse, status_code=201)
+def create_student(data: schemas.StudentCreate, db: Session = Depends(get_db)):
+    if crud.get_student_by_email(db, data.email) is not None:
+        raise HTTPException(status_code=409, detail="Email already registered")
+    return crud.create_student(db, data)
+
+
+@router.get("", response_model=list[schemas.StudentResponse])
+def list_students(is_active: bool | None = None, db: Session = Depends(get_db)):
+    return crud.get_students(db, is_active)
+
+
+@router.get("/{student_id}", response_model=schemas.StudentResponse)
+def view_student(student=Depends(find_student)):
+    return student
+
+
+@router.put("/{student_id}", response_model=schemas.StudentResponse)
+def update_student(
+    data: schemas.StudentCreate,
+    student=Depends(find_student),
+    db: Session = Depends(get_db),
+):
+    existing = crud.get_student_by_email(db, data.email)
+    if existing is not None and existing.id != student.id:
+        raise HTTPException(status_code=409, detail="Email already registered")
+    return crud.update_student(db, student, data)
+
+
+@router.patch("/{student_id}/activate", response_model=schemas.StudentResponse)
+def activate_student(student=Depends(find_student), db: Session = Depends(get_db)):
+    return crud.set_student_status(db, student, True)
+
+
+@router.patch("/{student_id}/deactivate", response_model=schemas.StudentResponse)
+def deactivate_student(student=Depends(find_student), db: Session = Depends(get_db)):
+    return crud.set_student_status(db, student, False)
