@@ -1,14 +1,24 @@
 import mimetypes
-import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+import jwt
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from .. import crud, schemas
+from .. import auth, crud, models, schemas
 from ..database import get_db
 from ..deps import find_course, find_material
 
@@ -48,6 +58,83 @@ MAX_DOC_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 MAX_VIDEO_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
 
 
+def _ensure_course_material_write(course: models.Course, user: models.User) -> None:
+    if user.role == "admin":
+        return
+    if user.role == "instructor" and (
+        course.instructor_id is None or course.instructor_id == user.id
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only Admins or the course Instructor can manage materials for this course.",
+    )
+
+
+def _ensure_course_material_read(
+    db: Session, course: models.Course, user: models.User
+) -> None:
+    if user.role == "admin":
+        return
+    if user.role == "instructor":
+        if course.instructor_id is None or course.instructor_id == user.id:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Instructors can only access materials for their own courses.",
+        )
+    # Student: must be enrolled in this course (and not dropped)
+    student = auth.get_student_profile_for_user(db, user)
+    if student is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Enroll in this course to access learning materials.",
+        )
+    enrollment = crud.get_enrollment_by_student_and_course(db, student.id, course.id)
+    if enrollment is None or enrollment.status == "dropped":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Enroll in this course to access learning materials.",
+        )
+
+
+def _user_from_header_or_query(
+    authorization: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> models.User:
+    raw_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        payload = jwt.decode(
+            raw_token, auth.JWT_SECRET_KEY, algorithms=[auth.JWT_ALGORITHM]
+        )
+        user_id = int(payload.get("sub", 0))
+    except (jwt.PyJWTError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user = db.get(models.User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+        )
+    return user
+
+
 def _validate_material_reference(file_url: str) -> None:
     """Validate that file_url is either a valid http(s) URL, upload ref, or existing local file path."""
     cleaned = file_url.strip()
@@ -56,7 +143,6 @@ def _validate_material_reference(file_url: str) -> None:
     parsed = urlparse(cleaned)
     if parsed.scheme in ("http", "https") and parsed.netloc:
         return
-    # Local file path validation
     local_path = Path(cleaned)
     if local_path.is_file():
         return
@@ -99,8 +185,10 @@ def _resolve_material_file(file_url: str) -> Path | None:
 def add_material(
     data: schemas.MaterialCreate,
     course=Depends(find_course),
+    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
+    _ensure_course_material_write(course, current_user)
     _validate_material_reference(data.file_url)
     return crud.create_material(db, course.id, data)
 
@@ -116,8 +204,11 @@ async def upload_material(
     material_type: str | None = Form(default=None),
     file: UploadFile = File(...),
     course=Depends(find_course),
+    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
+    _ensure_course_material_write(course, current_user)
+
     if not file.filename:
         raise HTTPException(status_code=400, detail="Uploaded file must have a filename.")
 
@@ -193,17 +284,32 @@ async def upload_material(
     "/courses/{course_id}/materials",
     response_model=list[schemas.MaterialResponse],
 )
-def list_course_materials(course=Depends(find_course), db: Session = Depends(get_db)):
+def list_course_materials(
+    course=Depends(find_course),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    _ensure_course_material_read(db, course, current_user)
     return crud.get_course_materials(db, course.id)
 
 
 @router.get("/materials/{material_id}", response_model=schemas.MaterialResponse)
-def view_material(material=Depends(find_material)):
+def view_material(
+    material=Depends(find_material),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    _ensure_course_material_read(db, material.course, current_user)
     return material
 
 
 @router.get("/materials/{material_id}/download")
-def download_material(material=Depends(find_material)):
+def download_material(
+    material=Depends(find_material),
+    current_user: models.User = Depends(_user_from_header_or_query),
+    db: Session = Depends(get_db),
+):
+    _ensure_course_material_read(db, material.course, current_user)
     file_path = _resolve_material_file(material.file_url)
     if file_path is None:
         raise HTTPException(
@@ -222,14 +328,21 @@ def download_material(material=Depends(find_material)):
 def update_material(
     data: schemas.MaterialCreate,
     material=Depends(find_material),
+    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
+    _ensure_course_material_write(material.course, current_user)
     _validate_material_reference(data.file_url)
     return crud.update_material(db, material, data)
 
 
 @router.delete("/materials/{material_id}", status_code=204)
-def delete_material(material=Depends(find_material), db: Session = Depends(get_db)):
+def delete_material(
+    material=Depends(find_material),
+    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    db: Session = Depends(get_db),
+):
+    _ensure_course_material_write(material.course, current_user)
     old_url = material.file_url
     crud.delete_material(db, material)
     _remove_managed_upload(old_url)

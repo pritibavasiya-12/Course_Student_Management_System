@@ -4,6 +4,54 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# ---------- Auth & Users ----------
+
+UserRole = Literal["admin", "instructor", "student"]
+
+
+class UserRegister(BaseModel):
+    """Data needed to register a new user account."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=150)
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=6, max_length=128)
+    role: UserRole = "student"
+    phone: str | None = Field(default=None, min_length=7, max_length=30)
+    address: str | None = None
+
+
+class UserLogin(BaseModel):
+    """Data needed to log in with email and password."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserResponse(BaseModel):
+    """Public user profile returned by the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    email: str
+    role: UserRole
+    is_active: bool
+    student_id: int | None = None
+    created_at: datetime
+
+
+class TokenResponse(BaseModel):
+
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+
+
 # ---------- Category ----------
 
 
@@ -44,6 +92,7 @@ class CourseResponse(CourseCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    instructor_id: int | None = None
     is_active: bool
     category: CategoryResponse | None = None
 
@@ -69,6 +118,7 @@ class StudentResponse(StudentCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    user_id: int | None = None
     is_active: bool
     created_at: datetime
 

@@ -1,12 +1,13 @@
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from . import models
+from . import auth, models
 from .database import Base, engine, get_db
 from .routers import (
+    auth as auth_router,
     categories,
     courses,
     enrollments,
@@ -16,28 +17,47 @@ from .routers import (
 )
 
 
+def _ensure_rbac_columns() -> None:
+    """Safely add RBAC foreign-key columns to existing tables without losing data."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id INTEGER REFERENCES users(id)"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id INTEGER UNIQUE REFERENCES users(id)"
+            )
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Creates missing tables when the server starts.
+    # Creates missing tables and adds non-destructive RBAC columns when the server starts.
     Base.metadata.create_all(bind=engine)
+    _ensure_rbac_columns()
     yield
 
 
 app = FastAPI(
     title="Course & Student Management API",
-    description="Modular FastAPI + PostgreSQL backend for categories, courses, students, enrollments, materials, uploads, and progress tracking.",
-    version="2.0.0",
+    description="Modular FastAPI + PostgreSQL backend with JWT Authentication and Role-Based Access Control (Admin, Instructor, Student).",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
 
 @app.get("/", tags=["Health"])
 def health_check():
-    return {"status": "ok", "docs": "/docs"}
+    return {"status": "ok", "docs": "/docs", "auth": "jwt"}
 
 
 @app.get("/dashboard/stats", tags=["Dashboard"])
-def dashboard_stats(db: Session = Depends(get_db)):
+def dashboard_stats(
+    _user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
     categories_count = db.scalar(select(func.count(models.Category.id))) or 0
     courses_count = db.scalar(select(func.count(models.Course.id))) or 0
     active_courses_count = (
@@ -108,6 +128,7 @@ def dashboard_stats(db: Session = Depends(get_db)):
     }
 
 
+app.include_router(auth_router.router)
 app.include_router(categories.router)
 app.include_router(courses.router)
 app.include_router(students.router)

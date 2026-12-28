@@ -5,31 +5,40 @@ from web.styles import render_kpi_card, render_page_header
 
 
 def render():
+    user = st.session_state["auth_user"]
+    role = user["role"]
+
     render_page_header(
         "Student Progress Tracking",
         "Monitor started and completed learning materials and track overall course completion.",
-        icon="📈",
+        icon="",
     )
 
-    ok_s, students = api.get_data("/students")
-    if not ok_s:
-        st.error(students)
-        return
-    if not students:
-        st.warning("Register a student first in the Students page.")
-        return
+    if role == "student":
+        student_id = user.get("student_id")
+        if not student_id:
+            st.warning("No student profile linked to this account.")
+            return
+    else:
+        ok_s, students = api.get_data("/students")
+        if not ok_s:
+            st.error(students)
+            return
+        if not students:
+            st.warning("Register a student first in the Students page.")
+            return
 
-    with st.container(border=True):
-        student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
-        sel_student = st.selectbox("Select Student", list(student_map.keys()))
-        student_id = student_map[sel_student]
+        with st.container(border=True):
+            student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
+            sel_student = st.selectbox("Select Student", list(student_map.keys()))
+            student_id = student_map[sel_student]
 
     ok, summaries = api.get_data(f"/students/{student_id}/progress")
     if not ok:
         st.error(summaries)
         return
     if not summaries:
-        st.info("This student is not enrolled in any courses yet.")
+        st.info("Not enrolled in any courses yet.")
         return
 
     st.write("")

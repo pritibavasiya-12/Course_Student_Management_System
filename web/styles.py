@@ -294,13 +294,14 @@ def inject_custom_css() -> None:
     )
 
 
-def render_page_header(title: str, subtitle: str, icon: str = "") -> None:
+def render_page_header(title: str, subtitle: str = "", icon: str = "") -> None:
     prefix = f"{icon}  " if icon else ""
+    subtitle_html = f"<p>{subtitle}</p>" if subtitle else ""
     st.markdown(
         f"""
         <div class="page-header">
             <h1>{prefix}{title}</h1>
-            <p>{subtitle}</p>
+            {subtitle_html}
         </div>
         """,
         unsafe_allow_html=True,

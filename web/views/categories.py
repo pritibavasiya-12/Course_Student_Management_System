@@ -8,7 +8,7 @@ def render():
     render_page_header(
         "Course Category Management",
         "Create, organize, and manage course categories.",
-        icon="🗂️",
+        icon="",
     )
 
     ok, categories = api.get_data("/categories")

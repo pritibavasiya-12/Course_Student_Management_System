@@ -3,7 +3,49 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models, schemas
+from . import auth, models, schemas
+
+
+# ---------- Users & Auth ----------
+
+
+def get_user_by_email(db: Session, email: str):
+    return db.scalar(select(models.User).where(models.User.email == email.lower()))
+
+
+def get_users(db: Session):
+    return db.scalars(select(models.User).order_by(models.User.id)).all()
+
+
+def create_user(db: Session, data: schemas.UserRegister) -> models.User:
+    user = models.User(
+        name=data.name,
+        email=data.email.lower(),
+        password_hash=auth.hash_password(data.password),
+        role=data.role,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    if user.role == "student":
+        existing_student = get_student_by_email(db, user.email)
+        if existing_student is not None:
+            if existing_student.user_id is None:
+                existing_student.user_id = user.id
+                db.commit()
+        else:
+            student = models.Student(
+                user_id=user.id,
+                name=user.name,
+                email=user.email,
+                phone=data.phone or "0000000000",
+                address=data.address,
+            )
+            db.add(student)
+            db.commit()
+
+    return user
 
 
 # ---------- Categories ----------
@@ -32,8 +74,7 @@ def get_category_by_name(db: Session, name: str):
 
 
 def update_category(
-    db: Session, category: models.Category, data: schemas.CategoryCreate
-):
+    db: Session, category: models.Category, data: schemas.CategoryCreate):
     for field, value in data.model_dump().items():
         setattr(category, field, value)
     db.commit()
@@ -54,8 +95,10 @@ def category_has_courses(db: Session, category_id: int) -> bool:
 # ---------- Courses ----------
 
 
-def create_course(db: Session, data: schemas.CourseCreate):
-    course = models.Course(**data.model_dump())
+def create_course(
+    db: Session, data: schemas.CourseCreate, instructor_id: int | None = None
+):
+    course = models.Course(**data.model_dump(), instructor_id=instructor_id)
     db.add(course)
     db.commit()
     db.refresh(course)
@@ -63,13 +106,18 @@ def create_course(db: Session, data: schemas.CourseCreate):
 
 
 def get_courses(
-    db: Session, is_active: bool | None = None, category_id: int | None = None
+    db: Session,
+    is_active: bool | None = None,
+    category_id: int | None = None,
+    instructor_id: int | None = None,
 ):
     query = select(models.Course).order_by(models.Course.id)
     if is_active is not None:
         query = query.where(models.Course.is_active == is_active)
     if category_id is not None:
         query = query.where(models.Course.category_id == category_id)
+    if instructor_id is not None:
+        query = query.where(models.Course.instructor_id == instructor_id)
     return db.scalars(query).all()
 
 
@@ -92,11 +140,18 @@ def set_course_status(db: Session, course: models.Course, is_active: bool):
     return course
 
 
+def delete_course(db: Session, course: models.Course):
+    db.delete(course)
+    db.commit()
+
+
 # ---------- Students ----------
 
 
 def create_student(db: Session, data: schemas.StudentCreate):
-    student = models.Student(**data.model_dump())
+    payload = data.model_dump()
+    payload["email"] = payload["email"].lower()
+    student = models.Student(**payload)
     db.add(student)
     db.commit()
     db.refresh(student)
@@ -115,12 +170,14 @@ def get_student(db: Session, student_id: int):
 
 
 def get_student_by_email(db: Session, email: str):
-    query = select(models.Student).where(models.Student.email == email)
+    query = select(models.Student).where(models.Student.email == email.lower())
     return db.scalar(query)
 
 
 def update_student(db: Session, student: models.Student, data: schemas.StudentCreate):
-    for field, value in data.model_dump().items():
+    payload = data.model_dump()
+    payload["email"] = payload["email"].lower()
+    for field, value in payload.items():
         setattr(student, field, value)
     db.commit()
     db.refresh(student)
@@ -132,6 +189,11 @@ def set_student_status(db: Session, student: models.Student, is_active: bool):
     db.commit()
     db.refresh(student)
     return student
+
+
+def delete_student(db: Session, student: models.Student):
+    db.delete(student)
+    db.commit()
 
 
 # ---------- Enrollments ----------

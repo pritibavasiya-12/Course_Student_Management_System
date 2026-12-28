@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from .. import crud, schemas
+from .. import auth, crud, models, schemas
 from ..database import get_db
 from ..deps import find_category
 
@@ -9,19 +9,29 @@ router = APIRouter(prefix="/categories", tags=["Categories"])
 
 
 @router.post("", response_model=schemas.CategoryResponse, status_code=201)
-def create_category(data: schemas.CategoryCreate, db: Session = Depends(get_db)):
+def create_category(
+    data: schemas.CategoryCreate,
+    _admin: models.User = Depends(auth.require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     if crud.get_category_by_name(db, data.name) is not None:
         raise HTTPException(status_code=409, detail="Category name already exists")
     return crud.create_category(db, data)
 
 
 @router.get("", response_model=list[schemas.CategoryResponse])
-def list_categories(db: Session = Depends(get_db)):
+def list_categories(
+    _user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
     return crud.get_categories(db)
 
 
 @router.get("/{category_id}", response_model=schemas.CategoryResponse)
-def view_category(category=Depends(find_category)):
+def view_category(
+    category=Depends(find_category),
+    _user: models.User = Depends(auth.get_current_user),
+):
     return category
 
 
@@ -29,6 +39,7 @@ def view_category(category=Depends(find_category)):
 def update_category(
     data: schemas.CategoryCreate,
     category=Depends(find_category),
+    _admin: models.User = Depends(auth.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     existing = crud.get_category_by_name(db, data.name)
@@ -38,7 +49,11 @@ def update_category(
 
 
 @router.delete("/{category_id}", status_code=204)
-def delete_category(category=Depends(find_category), db: Session = Depends(get_db)):
+def delete_category(
+    category=Depends(find_category),
+    _admin: models.User = Depends(auth.require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     if crud.category_has_courses(db, category.id):
         raise HTTPException(
             status_code=400,
