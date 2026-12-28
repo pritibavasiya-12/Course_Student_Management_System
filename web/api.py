@@ -32,7 +32,7 @@ def _request(method: str, path: str, timeout: int = 15, **kwargs) -> tuple[bool,
 
 def check_health() -> bool:
     """Return True if the FastAPI backend is reachable."""
-    ok, _ = _request("GET", "/categories", params={"limit": 1}, timeout=3)
+    ok, _ = _request("GET", "/", timeout=3)
     return ok
 
 

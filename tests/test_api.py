@@ -231,7 +231,9 @@ def test_enrollment_progress_utc_and_pagination(client: TestClient):
 
 
 def test_clear_error_messages(client: TestClient):
-    """Verify clear JSON error messages for invalid, oversized, and duplicate inputs."""
+    """Verify health, dashboard router, and clear JSON error messages for bad inputs."""
+    assert client.get("/").status_code == 200
+    assert client.get("/dashboard/stats").status_code == 200
     cat_id = client.post("/categories", json={"name": "Data"}).json()["id"]
     dup_cat = client.post("/categories", json={"name": "Data"})
     assert dup_cat.status_code == 409
