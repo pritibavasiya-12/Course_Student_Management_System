@@ -1,57 +1,18 @@
+"""Database CRUD operations for categories, courses, students, enrollments, materials, and progress."""
+
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models, schemas, security
-
-
-# ---------- Users & Auth ----------
-
-
-def get_user_by_email(db: Session, email: str):
-    return db.scalar(select(models.User).where(models.User.email == email.lower()))
-
-
-def get_users(db: Session):
-    return db.scalars(select(models.User).order_by(models.User.id)).all()
-
-
-def create_user(db: Session, data: schemas.UserRegister) -> models.User:
-    user = models.User(
-        name=data.name,
-        email=data.email.lower(),
-        password_hash=security.hash_password(data.password),
-        role=data.role,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-
-    if user.role == "student":
-        existing_student = get_student_by_email(db, user.email)
-        if existing_student is not None:
-            if existing_student.user_id is None:
-                existing_student.user_id = user.id
-                db.commit()
-        else:
-            student = models.Student(
-                user_id=user.id,
-                name=user.name,
-                email=user.email,
-                phone=data.phone or "0000000000",
-                address=data.address,
-            )
-            db.add(student)
-            db.commit()
-
-    return user
+from . import models, schemas
 
 
 # ---------- Categories ----------
 
 
 def create_category(db: Session, data: schemas.CategoryCreate):
+    """Create and persist a new course category."""
     category = models.Category(**data.model_dump())
     db.add(category)
     db.commit()
@@ -60,21 +21,26 @@ def create_category(db: Session, data: schemas.CategoryCreate):
 
 
 def get_categories(db: Session):
+    """Return all categories ordered by ID."""
     query = select(models.Category).order_by(models.Category.id)
     return db.scalars(query).all()
 
 
 def get_category(db: Session, category_id: int):
+    """Fetch a single category by primary key."""
     return db.get(models.Category, category_id)
 
 
 def get_category_by_name(db: Session, name: str):
+    """Fetch a category by exact name."""
     query = select(models.Category).where(models.Category.name == name)
     return db.scalar(query)
 
 
 def update_category(
-    db: Session, category: models.Category, data: schemas.CategoryCreate):
+    db: Session, category: models.Category, data: schemas.CategoryCreate
+):
+    """Update fields on an existing category."""
     for field, value in data.model_dump().items():
         setattr(category, field, value)
     db.commit()
@@ -83,11 +49,13 @@ def update_category(
 
 
 def delete_category(db: Session, category: models.Category):
+    """Delete a category record."""
     db.delete(category)
     db.commit()
 
 
 def category_has_courses(db: Session, category_id: int) -> bool:
+    """Return True if at least one course references this category."""
     query = select(models.Course.id).where(models.Course.category_id == category_id)
     return db.scalar(query) is not None
 
@@ -95,10 +63,9 @@ def category_has_courses(db: Session, category_id: int) -> bool:
 # ---------- Courses ----------
 
 
-def create_course(
-    db: Session, data: schemas.CourseCreate, instructor_id: int | None = None
-):
-    course = models.Course(**data.model_dump(), instructor_id=instructor_id)
+def create_course(db: Session, data: schemas.CourseCreate):
+    """Create and persist a new course."""
+    course = models.Course(**data.model_dump())
     db.add(course)
     db.commit()
     db.refresh(course)
@@ -106,26 +73,24 @@ def create_course(
 
 
 def get_courses(
-    db: Session,
-    is_active: bool | None = None,
-    category_id: int | None = None,
-    instructor_id: int | None = None,
+    db: Session, is_active: bool | None = None, category_id: int | None = None
 ):
+    """List courses with optional active-status and category filters."""
     query = select(models.Course).order_by(models.Course.id)
     if is_active is not None:
         query = query.where(models.Course.is_active == is_active)
     if category_id is not None:
         query = query.where(models.Course.category_id == category_id)
-    if instructor_id is not None:
-        query = query.where(models.Course.instructor_id == instructor_id)
     return db.scalars(query).all()
 
 
 def get_course(db: Session, course_id: int):
+    """Fetch a single course by primary key."""
     return db.get(models.Course, course_id)
 
 
 def update_course(db: Session, course: models.Course, data: schemas.CourseCreate):
+    """Update fields on an existing course."""
     for field, value in data.model_dump().items():
         setattr(course, field, value)
     db.commit()
@@ -134,6 +99,7 @@ def update_course(db: Session, course: models.Course, data: schemas.CourseCreate
 
 
 def set_course_status(db: Session, course: models.Course, is_active: bool):
+    """Activate or deactivate a course."""
     course.is_active = is_active
     db.commit()
     db.refresh(course)
@@ -141,6 +107,7 @@ def set_course_status(db: Session, course: models.Course, is_active: bool):
 
 
 def delete_course(db: Session, course: models.Course):
+    """Delete a course record and cascaded enrollments/materials."""
     db.delete(course)
     db.commit()
 
@@ -149,6 +116,7 @@ def delete_course(db: Session, course: models.Course):
 
 
 def create_student(db: Session, data: schemas.StudentCreate):
+    """Create and persist a new student profile."""
     payload = data.model_dump()
     payload["email"] = payload["email"].lower()
     student = models.Student(**payload)
@@ -159,6 +127,7 @@ def create_student(db: Session, data: schemas.StudentCreate):
 
 
 def get_students(db: Session, is_active: bool | None = None):
+    """List students with optional active-status filter."""
     query = select(models.Student).order_by(models.Student.id)
     if is_active is not None:
         query = query.where(models.Student.is_active == is_active)
@@ -166,15 +135,18 @@ def get_students(db: Session, is_active: bool | None = None):
 
 
 def get_student(db: Session, student_id: int):
+    """Fetch a single student by primary key."""
     return db.get(models.Student, student_id)
 
 
 def get_student_by_email(db: Session, email: str):
+    """Fetch a student by email (case-insensitive via lowercase storage)."""
     query = select(models.Student).where(models.Student.email == email.lower())
     return db.scalar(query)
 
 
 def update_student(db: Session, student: models.Student, data: schemas.StudentCreate):
+    """Update fields on an existing student profile."""
     payload = data.model_dump()
     payload["email"] = payload["email"].lower()
     for field, value in payload.items():
@@ -185,6 +157,7 @@ def update_student(db: Session, student: models.Student, data: schemas.StudentCr
 
 
 def set_student_status(db: Session, student: models.Student, is_active: bool):
+    """Activate or deactivate a student."""
     student.is_active = is_active
     db.commit()
     db.refresh(student)
@@ -192,6 +165,7 @@ def set_student_status(db: Session, student: models.Student, is_active: bool):
 
 
 def delete_student(db: Session, student: models.Student):
+    """Delete a student record."""
     db.delete(student)
     db.commit()
 
@@ -200,12 +174,14 @@ def delete_student(db: Session, student: models.Student):
 
 
 def get_enrollment(db: Session, enrollment_id: int):
+    """Fetch an enrollment record by primary key."""
     return db.get(models.Enrollment, enrollment_id)
 
 
 def get_enrollment_by_student_and_course(
     db: Session, student_id: int, course_id: int
 ):
+    """Return the enrollment matching a student-course pair, if any."""
     query = select(models.Enrollment).where(
         models.Enrollment.student_id == student_id,
         models.Enrollment.course_id == course_id,
@@ -214,6 +190,7 @@ def get_enrollment_by_student_and_course(
 
 
 def create_enrollment(db: Session, data: schemas.EnrollmentCreate):
+    """Create and persist a new enrollment."""
     enrollment = models.Enrollment(**data.model_dump())
     db.add(enrollment)
     db.commit()
@@ -222,6 +199,7 @@ def create_enrollment(db: Session, data: schemas.EnrollmentCreate):
 
 
 def get_student_enrollments(db: Session, student_id: int):
+    """List all enrollments for a student."""
     query = (
         select(models.Enrollment)
         .where(models.Enrollment.student_id == student_id)
@@ -231,6 +209,7 @@ def get_student_enrollments(db: Session, student_id: int):
 
 
 def get_course_enrollments(db: Session, course_id: int):
+    """List all enrollments for a course."""
     query = (
         select(models.Enrollment)
         .where(models.Enrollment.course_id == course_id)
@@ -242,6 +221,7 @@ def get_course_enrollments(db: Session, course_id: int):
 def update_enrollment_status(
     db: Session, enrollment: models.Enrollment, status: str
 ):
+    """Update the status of an enrollment."""
     enrollment.status = status
     db.commit()
     db.refresh(enrollment)
@@ -252,6 +232,7 @@ def update_enrollment_status(
 
 
 def create_material(db: Session, course_id: int, data: schemas.MaterialCreate):
+    """Create and persist a learning material linked to a course."""
     material = models.Material(course_id=course_id, **data.model_dump())
     db.add(material)
     db.commit()
@@ -260,6 +241,7 @@ def create_material(db: Session, course_id: int, data: schemas.MaterialCreate):
 
 
 def get_course_materials(db: Session, course_id: int):
+    """List all learning materials belonging to a course."""
     query = (
         select(models.Material)
         .where(models.Material.course_id == course_id)
@@ -269,12 +251,14 @@ def get_course_materials(db: Session, course_id: int):
 
 
 def get_material(db: Session, material_id: int):
+    """Fetch a single learning material by primary key."""
     return db.get(models.Material, material_id)
 
 
 def update_material(
     db: Session, material: models.Material, data: schemas.MaterialCreate
 ):
+    """Update fields on an existing learning material."""
     for field, value in data.model_dump().items():
         setattr(material, field, value)
     db.commit()
@@ -283,6 +267,7 @@ def update_material(
 
 
 def delete_material(db: Session, material: models.Material):
+    """Delete a learning material record."""
     db.delete(material)
     db.commit()
 
@@ -297,6 +282,7 @@ def upsert_material_progress(
     enrollment: models.Enrollment,
     status: str,
 ):
+    """Create or update a student's progress on a material and sync course completion."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     query = select(models.MaterialProgress).where(
@@ -323,7 +309,6 @@ def upsert_material_progress(
     db.commit()
     db.refresh(progress)
 
-    # Update overall course enrollment status when all materials are completed.
     if enrollment.status != "dropped":
         materials = get_course_materials(db, material.course_id)
         if materials:
@@ -345,6 +330,7 @@ def upsert_material_progress(
 def build_course_progress_summary(
     db: Session, student_id: int, course: models.Course, enrollment: models.Enrollment
 ) -> schemas.CourseProgressSummary:
+    """Compute material completion counts, percentage, and item details for a course."""
     materials = get_course_materials(db, course.id)
     material_ids = [m.id for m in materials]
 

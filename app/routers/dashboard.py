@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import models, security
+from .. import models
 from ..database import get_db
 
 router = APIRouter(tags=["Dashboard"])
@@ -13,14 +13,11 @@ router = APIRouter(tags=["Dashboard"])
 @router.get("/", tags=["Health"])
 def health_check():
     """Return service health status and documentation link."""
-    return {"status": "ok", "docs": "/docs", "auth": "jwt"}
+    return {"status": "ok", "docs": "/docs"}
 
 
 @router.get("/dashboard/stats")
-def dashboard_stats(
-    _user: models.User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
+def dashboard_stats(db: Session = Depends(get_db)):
     """Return live aggregate statistics across all modules."""
     categories_count = db.scalar(select(func.count(models.Category.id))) or 0
     courses_count = db.scalar(select(func.count(models.Course.id))) or 0

@@ -7,13 +7,10 @@ from web.styles import render_kpi_card, render_page_header
 
 
 def render():
-    user = st.session_state["auth_user"]
-    role = user["role"]
-
     render_page_header(
         "Student Management",
         "Register students, view profiles, update contact details, and manage active status.",
-        icon="",
+        icon="🎓",
     )
 
     with st.expander("➕ Register New Student", expanded=False):
@@ -133,12 +130,11 @@ def render():
                     else:
                         st.error(res)
 
-            if role == "admin":
-                st.write("")
-                if st.button("🗑️ Delete Student", use_container_width=True):
-                    ok_d, res_d = api.delete_data(f"/students/{selected['id']}")
-                    if ok_d:
-                        st.success("Student deleted.")
-                        st.rerun()
-                    else:
-                        st.error(res_d)
+            st.write("")
+            if st.button("🗑️ Delete Student", use_container_width=True):
+                ok_d, res_d = api.delete_data(f"/students/{selected['id']}")
+                if ok_d:
+                    st.success("Student deleted.")
+                    st.rerun()
+                else:
+                    st.error(res_d)

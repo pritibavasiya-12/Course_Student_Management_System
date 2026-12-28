@@ -35,91 +35,22 @@ def client():
     Base.metadata.drop_all(bind=TEST_ENGINE)
 
 
-def _auth_header(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-def _register_user(
-    client: TestClient, name: str, email: str, role: str, password: str = "secret123"
-):
-    resp = client.post(
-        "/auth/register",
-        json={"name": name, "email": email, "password": password, "role": role},
-    )
-    assert resp.status_code == 201, resp.text
-    return resp.json()
-
-
-def test_jwt_auth_and_rbac_permissions(client: TestClient):
-    """End-to-end test covering JWT auth, RBAC permissions, uploads, and progress."""
-    # Public health & Swagger docs
+def test_full_workflow_uploads_and_dashboard(client: TestClient):
+    """End-to-end test covering all 6 modules, uploads, progress, and dashboard stats."""
     assert client.get("/").status_code == 200
     assert client.get("/docs").status_code == 200
+    assert client.get("/dashboard/stats").status_code == 200
 
-    # Protected endpoints require JWT
-    assert client.get("/categories").status_code == 401
-    assert client.get("/courses").status_code == 401
-    assert client.get("/students").status_code == 401
-    assert client.get("/dashboard/stats").status_code == 401
-
-    admin_auth = _register_user(client, "Admin User", "admin@test.com", "admin")
-    inst1_auth = _register_user(client, "Instructor One", "inst1@test.com", "instructor")
-    inst2_auth = _register_user(client, "Instructor Two", "inst2@test.com", "instructor")
-    stud1_auth = _register_user(client, "Student One", "stud1@test.com", "student")
-    stud2_auth = _register_user(client, "Student Two", "stud2@test.com", "student")
-
-    admin_hdr = _auth_header(admin_auth["access_token"])
-    inst1_hdr = _auth_header(inst1_auth["access_token"])
-    inst2_hdr = _auth_header(inst2_auth["access_token"])
-    stud1_hdr = _auth_header(stud1_auth["access_token"])
-    stud2_hdr = _auth_header(stud2_auth["access_token"])
-
-    # JSON login & Swagger OAuth2 form /auth/token
-    login_res = client.post(
-        "/auth/login", json={"email": "admin@test.com", "password": "secret123"}
-    )
-    assert login_res.status_code == 200
-    assert login_res.json()["user"]["role"] == "admin"
-
-    token_res = client.post(
-        "/auth/token", data={"username": "stud1@test.com", "password": "secret123"}
-    )
-    assert token_res.status_code == 200
-    assert "access_token" in token_res.json()
-
-    # Categories RBAC
-    assert (
-        client.post("/categories", json={"name": "Python"}, headers=inst1_hdr).status_code
-        == 403
-    )
-    assert (
-        client.post("/categories", json={"name": "Python"}, headers=stud1_hdr).status_code
-        == 403
-    )
+    # 1. Category
     cat_res = client.post(
-        "/categories",
-        json={"name": "Python", "description": "Python courses"},
-        headers=admin_hdr,
+        "/categories", json={"name": "Python", "description": "Python courses"}
     )
     assert cat_res.status_code == 201
     cat_id = cat_res.json()["id"]
-    assert client.get("/categories", headers=stud1_hdr).status_code == 200
+    assert client.get("/categories").status_code == 200
 
-    # Courses RBAC
-    assert (
-        client.post(
-            "/courses",
-            json={
-                "title": "Blocked",
-                "description": "No",
-                "duration_weeks": 4,
-                "category_id": cat_id,
-            },
-            headers=stud1_hdr,
-        ).status_code
-        == 403
-    )
-    c1_res = client.post(
+    # 2. Course (create, update, activate/deactivate, delete)
+    c1 = client.post(
         "/courses",
         json={
             "title": "Python 101",
@@ -127,161 +58,119 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
             "duration_weeks": 6,
             "category_id": cat_id,
         },
-        headers=inst1_hdr,
     )
-    assert c1_res.status_code == 201
-    course1_id = c1_res.json()["id"]
+    assert c1.status_code == 201
+    course1_id = c1.json()["id"]
 
-    c2_res = client.post(
+    c2 = client.post(
         "/courses",
         json={
-            "title": "Admin Course",
-            "description": "Temp",
+            "title": "Temp Course",
+            "description": "To delete",
             "duration_weeks": 2,
             "category_id": cat_id,
         },
-        headers=admin_hdr,
     )
-    assert c2_res.status_code == 201
-    course2_id = c2_res.json()["id"]
+    assert c2.status_code == 201
+    assert client.delete(f"/courses/{c2.json()['id']}").status_code == 204
+    assert client.delete(f"/categories/{cat_id}").status_code == 400
 
-    # Instructor 2 cannot edit Instructor 1's course
-    assert (
-        client.put(
-            f"/courses/{course1_id}",
-            json={
-                "title": "Hacked",
-                "description": "No",
-                "duration_weeks": 1,
-                "category_id": cat_id,
-            },
-            headers=inst2_hdr,
-        ).status_code
-        == 403
+    # 3. Student
+    s1 = client.post(
+        "/students",
+        json={
+            "name": "Asha Verma",
+            "email": "asha@test.com",
+            "phone": "9876543210",
+            "address": "Bengaluru",
+        },
     )
-    # Instructor 1 can edit own course, cannot delete
-    assert (
-        client.put(
-            f"/courses/{course1_id}",
-            json={
-                "title": "Python 101 Updated",
-                "description": "Intro updated",
-                "duration_weeks": 8,
-                "category_id": cat_id,
-            },
-            headers=inst1_hdr,
-        ).status_code
-        == 200
+    assert s1.status_code == 201
+    student_id = s1.json()["id"]
+
+    # 4. Enrollment + duplicate check
+    enr = client.post(
+        "/enrollments", json={"student_id": student_id, "course_id": course1_id}
     )
-    assert client.delete(f"/courses/{course1_id}", headers=inst1_hdr).status_code == 403
-    # Student cannot delete course
-    assert client.delete(f"/courses/{course1_id}", headers=stud1_hdr).status_code == 403
-    # Admin can delete course
-    assert client.delete(f"/courses/{course2_id}", headers=admin_hdr).status_code == 204
-
-    # Students & Enrollments RBAC
-    stud1_id = stud1_auth["user"]["student_id"]
-    stud2_id = stud2_auth["user"]["student_id"]
-    assert client.get("/students", headers=inst1_hdr).status_code == 200
-    assert client.get("/students", headers=stud1_hdr).status_code == 403
-    assert client.get(f"/students/{stud1_id}", headers=stud1_hdr).status_code == 200
-    assert client.get(f"/students/{stud2_id}", headers=stud1_hdr).status_code == 403
-
+    assert enr.status_code == 201
     assert (
         client.post(
-            "/enrollments",
-            json={"student_id": stud2_id, "course_id": course1_id},
-            headers=stud1_hdr,
+            "/enrollments", json={"student_id": student_id, "course_id": course1_id}
         ).status_code
-        == 403
+        == 409
     )
-    assert (
-        client.post(
-            "/enrollments",
-            json={"student_id": stud1_id, "course_id": course1_id},
-            headers=stud1_hdr,
-        ).status_code
-        == 201
-    )
-    assert (
-        client.get(f"/courses/{course1_id}/students", headers=stud1_hdr).status_code
-        == 403
-    )
-    assert (
-        client.get(f"/courses/{course1_id}/students", headers=inst1_hdr).status_code
-        == 200
-    )
+    assert len(client.get(f"/students/{student_id}/courses").json()) == 1
+    assert len(client.get(f"/courses/{course1_id}/students").json()) == 1
 
-    # Materials & Uploads RBAC
+    # 5. Materials: PDF & MP4 upload + download
     pdf_res = client.post(
         f"/courses/{course1_id}/materials/upload",
         data={"title": "Lesson PDF"},
         files={"file": ("lesson.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")},
-        headers=inst1_hdr,
     )
     assert pdf_res.status_code == 201
     pdf_id = pdf_res.json()["id"]
+    assert client.get(f"/materials/{pdf_id}/download").status_code == 200
 
-    assert (
-        client.get(f"/materials/{pdf_id}/download", headers=stud1_hdr).status_code
-        == 200
+    vid_res = client.post(
+        f"/courses/{course1_id}/materials/upload",
+        data={"title": "Lesson Video"},
+        files={"file": ("lesson.mp4", io.BytesIO(b"mp4data"), "video/mp4")},
     )
-    assert (
-        client.get(f"/materials/{pdf_id}/download", headers=stud2_hdr).status_code
-        == 403
-    )
+    assert vid_res.status_code == 201
+    vid_id = vid_res.json()["id"]
+    assert client.get(f"/materials/{vid_id}/download").status_code == 200
 
-    # Progress & Dashboard stats router
+    # 6. Progress auto-completion
     assert (
         client.post(
-            f"/students/{stud1_id}/materials/{pdf_id}/progress",
-            json={"status": "completed"},
-            headers=stud1_hdr,
+            f"/students/{student_id}/materials/{pdf_id}/progress",
+            json={"status": "started"},
         ).status_code
         == 200
     )
+    client.post(
+        f"/students/{student_id}/materials/{pdf_id}/progress",
+        json={"status": "completed"},
+    )
+    client.post(
+        f"/students/{student_id}/materials/{vid_id}/progress",
+        json={"status": "completed"},
+    )
     summary = client.get(
-        f"/students/{stud1_id}/courses/{course1_id}/progress", headers=stud1_hdr
+        f"/students/{student_id}/courses/{course1_id}/progress"
     ).json()
     assert summary["progress_percent"] == 100.0
     assert summary["enrollment_status"] == "completed"
 
-    stats = client.get("/dashboard/stats", headers=admin_hdr).json()
+    stats = client.get("/dashboard/stats").json()
     assert stats["categories_count"] == 1
     assert stats["courses_count"] == 1
-    assert stats["materials_count"] == 1
+    assert stats["students_count"] == 1
+    assert stats["materials_count"] == 2
 
-    # Cleanup uploaded file
-    assert client.delete(f"/materials/{pdf_id}", headers=admin_hdr).status_code == 204
+    # Cleanup uploaded files
+    assert client.delete(f"/materials/{pdf_id}").status_code == 204
+    assert client.delete(f"/materials/{vid_id}").status_code == 204
 
 
 def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClient):
     """Verify clear JSON error messages for invalid, oversized, and duplicate inputs."""
-    admin_auth = _register_user(client, "Admin", "err_admin@test.com", "admin")
-    hdr = _auth_header(admin_auth["access_token"])
+    # Duplicate category -> 409
+    cat_id = client.post("/categories", json={"name": "Data"}).json()["id"]
+    dup_cat = client.post("/categories", json={"name": "Data"})
+    assert dup_cat.status_code == 409
+    assert "already" in dup_cat.json()["detail"].lower()
 
-    # Repeated email registration -> 409
-    dup_user = client.post(
-        "/auth/register",
-        json={"name": "Dup", "email": "err_admin@test.com", "password": "secret123"},
-    )
-    assert dup_user.status_code == 409
-    assert "already" in dup_user.json()["detail"].lower()
-
-    # Wrong email format -> clean 422 readable message
+    # Invalid email format -> clean 422
     bad_email = client.post(
-        "/auth/register",
-        json={"name": "Bad", "email": "not-an-email", "password": "secret123"},
+        "/students",
+        json={"name": "Bad", "email": "not-an-email", "phone": "9876543210"},
     )
     assert bad_email.status_code == 422
-    assert isinstance(bad_email.json()["detail"], str)
     assert "email" in bad_email.json()["detail"].lower()
 
-    # Very large duration_weeks -> clean 422 readable message
-    cat_id = client.post("/categories", json={"name": "Data"}, headers=hdr).json()["id"]
-    dup_cat = client.post("/categories", json={"name": "Data"}, headers=hdr)
-    assert dup_cat.status_code == 409
-
+    # Very large duration_weeks & title -> clean 422
     huge_course = client.post(
         "/courses",
         json={
@@ -290,11 +179,9 @@ def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClie
             "duration_weeks": 999999999999,
             "category_id": cat_id,
         },
-        headers=hdr,
     )
     assert huge_course.status_code == 422
     assert "invalid input" in huge_course.json()["detail"].lower()
-    assert "errors" in huge_course.json()
     assert len(huge_course.json()["errors"]) >= 2
 
     # Unsupported upload extension -> clear 400
@@ -306,17 +193,14 @@ def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClie
             "duration_weeks": 4,
             "category_id": cat_id,
         },
-        headers=hdr,
     ).json()
     bad_file = client.post(
         f"/courses/{valid_course['id']}/materials/upload",
         data={"title": "Bad"},
         files={"file": ("script.exe", io.BytesIO(b"abc"), "application/octet-stream")},
-        headers=hdr,
     )
     assert bad_file.status_code == 400
     assert "unsupported file type" in bad_file.json()["detail"].lower()
 
-    # Very large path ID -> clean 422 instead of DB integer overflow crash
-    huge_id = client.get("/courses/99999999999999999999", headers=hdr)
-    assert huge_id.status_code == 422
+    # Very large path ID -> clean 422
+    assert client.get("/courses/99999999999999999999").status_code == 422

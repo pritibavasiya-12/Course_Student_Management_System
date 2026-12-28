@@ -1,3 +1,5 @@
+"""SQLAlchemy ORM models for the Course & Student Management System."""
+
 from sqlalchemy import (
     Boolean,
     Column,
@@ -15,22 +17,9 @@ from sqlalchemy.orm import relationship
 from .database import Base
 
 
-class User(Base):
-    __tablename__ = "users"
-
-    id = Column(Integer, primary_key=True)
-    name = Column(String(150), nullable=False)
-    email = Column(String(150), unique=True, nullable=False, index=True)
-    password_hash = Column(String(255), nullable=False)
-    role = Column(String(20), nullable=False, default="student")  # admin, instructor, student
-    is_active = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-
-    courses_taught = relationship("Course", back_populates="instructor")
-    student_profile = relationship("Student", back_populates="user", uselist=False)
-
-
 class Category(Base):
+    """Course category grouping related courses (e.g., Python, Web Dev, AI/ML)."""
+
     __tablename__ = "categories"
 
     id = Column(Integer, primary_key=True)
@@ -41,6 +30,8 @@ class Category(Base):
 
 
 class Course(Base):
+    """Course record linked to a category, enrollments, and learning materials."""
+
     __tablename__ = "courses"
 
     id = Column(Integer, primary_key=True)
@@ -48,11 +39,9 @@ class Course(Base):
     description = Column(Text, nullable=False)
     duration_weeks = Column(Integer, nullable=False)
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=False)
-    instructor_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
 
     category = relationship("Category", back_populates="courses")
-    instructor = relationship("User", back_populates="courses_taught")
     enrollments = relationship(
         "Enrollment", back_populates="course", cascade="all, delete-orphan"
     )
@@ -62,10 +51,11 @@ class Course(Base):
 
 
 class Student(Base):
+    """Student profile with contact information and active status."""
+
     __tablename__ = "students"
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=True)
     name = Column(String(150), nullable=False)
     email = Column(String(150), unique=True, nullable=False)
     phone = Column(String(30), nullable=False)
@@ -74,12 +64,13 @@ class Student(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
-    user = relationship("User", back_populates="student_profile")
     enrollments = relationship("Enrollment", back_populates="student")
     progress_records = relationship("MaterialProgress", back_populates="student")
 
 
 class Enrollment(Base):
+    """Join table tracking a student's enrollment in a course."""
+
     __tablename__ = "enrollments"
     __table_args__ = (
         UniqueConstraint("student_id", "course_id", name="uq_student_course"),
@@ -96,13 +87,15 @@ class Enrollment(Base):
 
 
 class Material(Base):
+    """Learning material attached to a course (PDF, doc, image, video, or URL)."""
+
     __tablename__ = "materials"
 
     id = Column(Integer, primary_key=True)
     course_id = Column(Integer, ForeignKey("courses.id"), nullable=False)
     title = Column(String(150), nullable=False)
     description = Column(Text, nullable=True)
-    material_type = Column(String(20), nullable=False)  # pdf, document, image, video, video_link
+    material_type = Column(String(20), nullable=False)
     file_name = Column(String(255), nullable=True)
     file_url = Column(String(500), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -114,6 +107,8 @@ class Material(Base):
 
 
 class MaterialProgress(Base):
+    """Per-student completion state for an individual learning material."""
+
     __tablename__ = "material_progress"
     __table_args__ = (
         UniqueConstraint("student_id", "material_id", name="uq_student_material"),
@@ -124,7 +119,7 @@ class MaterialProgress(Base):
     material_id = Column(
         Integer, ForeignKey("materials.id", ondelete="CASCADE"), nullable=False
     )
-    status = Column(String(20), nullable=False, default="started")  # started, completed
+    status = Column(String(20), nullable=False, default="started")
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
 

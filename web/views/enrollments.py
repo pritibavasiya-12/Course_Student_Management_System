@@ -5,18 +5,14 @@ from web.styles import render_kpi_card, render_page_header
 
 
 def render():
-    user = st.session_state["auth_user"]
-    role = user["role"]
-
     render_page_header(
         "Course Enrollment",
         "Enroll students in available courses, prevent duplicates, and manage enrollment statuses.",
-        icon="",
+        icon="📝",
     )
 
     ok_s, students = api.get_data("/students")
-    course_params = {"mine": "true"} if role == "instructor" else None
-    ok_c, courses = api.get_data("/courses", params=course_params)
+    ok_c, courses = api.get_data("/courses")
     if not ok_s:
         st.error(students)
         return
@@ -31,20 +27,14 @@ def render():
     with m1:
         render_kpi_card("Registered Students", len(students), "Available to enroll", "🎓", "#EFF6FF")
     with m2:
-        render_kpi_card(
-            "Manageable Courses",
-            len(courses),
-            "Your courses" if role == "instructor" else "All courses",
-            "📚",
-            "#ECFDF5",
-        )
+        render_kpi_card("Available Courses", len(courses), "Courses in catalog", "📚", "#ECFDF5")
 
     st.write("")
 
     with st.container(border=True):
         st.subheader("➕ Enroll a Student")
         if not student_map or not course_map:
-            st.warning("Create at least one student and one manageable course first.")
+            st.warning("Create at least one student and one course first.")
         else:
             with st.form("enroll_form"):
                 c1, c2 = st.columns(2)
