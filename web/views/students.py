@@ -5,7 +5,7 @@ import streamlit as st
 from web import api
 from web.styles import render_kpi_card, render_page_header
 
-DOB_MIN = date(1920, 1, 1)
+DOB_MIN = date(1900, 1, 1)
 
 
 def render():
@@ -24,7 +24,7 @@ def render():
             with c2:
                 phone = st.text_input("Phone Number")
                 dob = st.date_input(
-                    "Date of Birth (optional)",
+                    "Date of Birth (optional — type YYYY-MM-DD, e.g. 2002-05-14)",
                     value=None,
                     min_value=DOB_MIN,
                     max_value=date.today(),

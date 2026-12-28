@@ -67,12 +67,17 @@ class StudentCreate(BaseModel):
     date_of_birth: date | None = None
 
 
-class StudentResponse(StudentCreate):
-    """Student profile returned by the API."""
+class StudentResponse(BaseModel):
+    """Student profile returned by the API (does not re-run input regexes on stored rows)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    name: str
+    email: str
+    phone: str
+    address: str | None = None
+    date_of_birth: date | None = None
     is_active: bool
     created_at: datetime
 
