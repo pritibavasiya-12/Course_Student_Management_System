@@ -5,7 +5,7 @@ import streamlit as st
 from web import api
 from web.styles import render_kpi_card, render_page_header
 
-DOB_MIN = date(1900, 1, 1)
+DOB_MIN = date(1950, 1, 1)
 
 
 def render():
