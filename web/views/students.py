@@ -5,8 +5,65 @@ import streamlit as st
 from web import api
 from web.styles import render_kpi_card, render_page_header
 
-DOB_MIN = date(1950, 1, 1)
-DOB_DEFAULT = date(2000, 1, 1)
+DOB_MIN_YEAR = 1950
+DOB_MAX_YEAR = date.today().year
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+
+def _dob_picker(
+    label: str, key_prefix: str, initial: date | None = None
+) -> tuple[date | None, str | None]:
+    """Render Year/Month/Day dropdowns so every year (1950–today) is directly selectable."""
+    st.caption(label)
+    y_col, m_col, d_col = st.columns([1.2, 1.4, 1])
+
+    year_options: list[int | None] = [None] + list(
+        range(DOB_MAX_YEAR, DOB_MIN_YEAR - 1, -1)
+    )
+    default_y_idx = (
+        year_options.index(initial.year)
+        if initial is not None and initial.year in year_options
+        else 0
+    )
+    with y_col:
+        sel_year = st.selectbox(
+            "Year",
+            year_options,
+            index=default_y_idx,
+            format_func=lambda y: "—" if y is None else str(y),
+            key=f"{key_prefix}_year",
+            label_visibility="collapsed",
+        )
+    with m_col:
+        sel_month = st.selectbox(
+            "Month",
+            list(range(1, 13)),
+            index=(initial.month - 1) if initial is not None else 0,
+            format_func=lambda m: MONTH_NAMES[m - 1],
+            key=f"{key_prefix}_month",
+            label_visibility="collapsed",
+        )
+    with d_col:
+        sel_day = st.selectbox(
+            "Day",
+            list(range(1, 32)),
+            index=(initial.day - 1) if initial is not None else 0,
+            key=f"{key_prefix}_day",
+            label_visibility="collapsed",
+        )
+
+    if sel_year is None:
+        return None, None
+    try:
+        chosen = date(sel_year, sel_month, sel_day)
+    except ValueError:
+        return None, f"Invalid date: {MONTH_NAMES[sel_month - 1]} {sel_day}, {sel_year}."
+    if chosen > date.today():
+        return None, "Date of birth cannot be in the future."
+    return chosen, None
 
 
 def render():
@@ -24,28 +81,27 @@ def render():
                 email = st.text_input("Email")
             with c2:
                 phone = st.text_input("Phone Number")
-                dob = st.date_input(
-                    "Date of Birth (1950 – Today)",
-                    value=DOB_DEFAULT,
-                    min_value=DOB_MIN,
-                    max_value=date.today(),
-                    format="YYYY-MM-DD",
+                dob, dob_err = _dob_picker(
+                    "Date of Birth (optional — Year / Month / Day)", "create_dob"
                 )
             address = st.text_area("Address (optional)", height=70)
             if st.form_submit_button("Register Student", type="primary"):
-                payload = {
-                    "name": name,
-                    "email": email,
-                    "phone": phone,
-                    "address": address or None,
-                    "date_of_birth": dob.isoformat() if isinstance(dob, date) else None,
-                }
-                ok_c, res = api.post_data("/students", payload)
-                if ok_c:
-                    st.success(f"Registered student '{res['name']}' (ID: {res['id']})")
-                    st.rerun()
+                if dob_err:
+                    st.error(dob_err)
                 else:
-                    st.error(res)
+                    payload = {
+                        "name": name,
+                        "email": email,
+                        "phone": phone,
+                        "address": address or None,
+                        "date_of_birth": dob.isoformat() if dob else None,
+                    }
+                    ok_c, res = api.post_data("/students", payload)
+                    if ok_c:
+                        st.success(f"Registered student '{res['name']}' (ID: {res['id']})")
+                        st.rerun()
+                    else:
+                        st.error(res)
 
     st.write("")
     with st.container(border=True):
@@ -100,36 +156,35 @@ def render():
                     existing_dob = (
                         date.fromisoformat(selected["date_of_birth"])
                         if selected.get("date_of_birth")
-                        else DOB_DEFAULT
+                        else None
                     )
-                    new_dob = st.date_input(
-                        "Date of Birth (1950 – Today)",
-                        value=existing_dob,
-                        min_value=DOB_MIN,
-                        max_value=date.today(),
-                        format="YYYY-MM-DD",
+                    new_dob, new_dob_err = _dob_picker(
+                        "Date of Birth (Year / Month / Day)",
+                        f"upd_dob_{selected['id']}",
+                        initial=existing_dob,
                     )
                 new_address = st.text_area(
                     "Address", value=selected.get("address") or "", height=70
                 )
                 if st.form_submit_button("Save Profile", type="primary"):
-                    ok_u, res = api.put_data(
-                        f"/students/{selected['id']}",
-                        {
-                            "name": new_name,
-                            "email": new_email,
-                            "phone": new_phone,
-                            "address": new_address or None,
-                            "date_of_birth": new_dob.isoformat()
-                            if isinstance(new_dob, date)
-                            else None,
-                        },
-                    )
-                    if ok_u:
-                        st.success("Student profile updated.")
-                        st.rerun()
+                    if new_dob_err:
+                        st.error(new_dob_err)
                     else:
-                        st.error(res)
+                        ok_u, res = api.put_data(
+                            f"/students/{selected['id']}",
+                            {
+                                "name": new_name,
+                                "email": new_email,
+                                "phone": new_phone,
+                                "address": new_address or None,
+                                "date_of_birth": new_dob.isoformat() if new_dob else None,
+                            },
+                        )
+                        if ok_u:
+                            st.success("Student profile updated.")
+                            st.rerun()
+                        else:
+                            st.error(res)
         with col2:
             st.write("")
             st.write("")
