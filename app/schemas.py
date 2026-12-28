@@ -1,3 +1,5 @@
+"""Pydantic v2 schemas defining request validation and API response formats."""
+
 from datetime import date, datetime
 from typing import Literal
 
@@ -15,11 +17,11 @@ class UserRegister(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=150)
-    email: str = Field(min_length=3, max_length=150)
+    email: str = Field(min_length=3, max_length=150, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(min_length=6, max_length=128)
     role: UserRole = "student"
     phone: str | None = Field(default=None, min_length=7, max_length=30)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=1000)
 
 
 class UserLogin(BaseModel):
@@ -46,6 +48,7 @@ class UserResponse(BaseModel):
 
 
 class TokenResponse(BaseModel):
+    """JWT access token response returned after login or registration."""
 
     access_token: str
     token_type: str = "bearer"
@@ -56,12 +59,12 @@ class TokenResponse(BaseModel):
 
 
 class CategoryCreate(BaseModel):
-    """Data needed to create or update a category."""
+    """Data needed to create or update a course category."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=80)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
 
 
 class CategoryResponse(CategoryCreate):
@@ -81,9 +84,9 @@ class CourseCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     title: str = Field(min_length=1, max_length=150)
-    description: str = Field(min_length=1)
+    description: str = Field(min_length=1, max_length=5000)
     duration_weeks: int = Field(gt=0, le=520)
-    category_id: int = Field(ge=1)
+    category_id: int = Field(ge=1, le=2147483647)
 
 
 class CourseResponse(CourseCreate):
@@ -101,19 +104,19 @@ class CourseResponse(CourseCreate):
 
 
 class StudentCreate(BaseModel):
-    """Data needed to register or update a student."""
+    """Data needed to register or update a student profile."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=150)
-    email: str = Field(min_length=3, max_length=150)
+    email: str = Field(min_length=3, max_length=150, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     phone: str = Field(min_length=7, max_length=30)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=1000)
     date_of_birth: date | None = None
 
 
 class StudentResponse(StudentCreate):
-    """Student data returned by the API."""
+    """Student profile returned by the API."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -131,8 +134,8 @@ EnrollmentStatus = Literal["active", "completed", "dropped"]
 class EnrollmentCreate(BaseModel):
     """Data needed to enroll a student in a course."""
 
-    student_id: int = Field(ge=1)
-    course_id: int = Field(ge=1)
+    student_id: int = Field(ge=1, le=2147483647)
+    course_id: int = Field(ge=1, le=2147483647)
 
 
 class EnrollmentStatusUpdate(BaseModel):
@@ -154,13 +157,13 @@ class EnrollmentResponse(BaseModel):
 
 
 class EnrolledCourseResponse(EnrollmentResponse):
-    """Enrollment record including course details."""
+    """Enrollment record including nested course details."""
 
     course: CourseResponse
 
 
 class EnrolledStudentResponse(EnrollmentResponse):
-    """Enrollment record including student details."""
+    """Enrollment record including nested student details."""
 
     student: StudentResponse
 
@@ -176,7 +179,7 @@ class MaterialCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     title: str = Field(min_length=1, max_length=150)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=5000)
     material_type: MaterialType
     file_name: str | None = Field(default=None, max_length=255)
     file_url: str = Field(min_length=1, max_length=500)
@@ -228,7 +231,7 @@ class MaterialProgressItem(BaseModel):
 
 
 class CourseProgressSummary(BaseModel):
-    """Progress summary for a student in one course."""
+    """Aggregated progress summary for a student in one course."""
 
     student_id: int
     course_id: int

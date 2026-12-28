@@ -18,7 +18,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_course, find_material
 
@@ -84,7 +84,7 @@ def _ensure_course_material_read(
             detail="Instructors can only access materials for their own courses.",
         )
     # Student: must be enrolled in this course (and not dropped)
-    student = auth.get_student_profile_for_user(db, user)
+    student = security.get_student_profile_for_user(db, user)
     if student is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -117,7 +117,7 @@ def _user_from_header_or_query(
         )
     try:
         payload = jwt.decode(
-            raw_token, auth.JWT_SECRET_KEY, algorithms=[auth.JWT_ALGORITHM]
+            raw_token, security.JWT_SECRET_KEY, algorithms=[security.JWT_ALGORITHM]
         )
         user_id = int(payload.get("sub", 0))
     except (jwt.PyJWTError, ValueError):
@@ -185,7 +185,7 @@ def _resolve_material_file(file_url: str) -> Path | None:
 def add_material(
     data: schemas.MaterialCreate,
     course=Depends(find_course),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_write(course, current_user)
@@ -204,7 +204,7 @@ async def upload_material(
     material_type: str | None = Form(default=None),
     file: UploadFile = File(...),
     course=Depends(find_course),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_write(course, current_user)
@@ -286,7 +286,7 @@ async def upload_material(
 )
 def list_course_materials(
     course=Depends(find_course),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_read(db, course, current_user)
@@ -296,7 +296,7 @@ def list_course_materials(
 @router.get("/materials/{material_id}", response_model=schemas.MaterialResponse)
 def view_material(
     material=Depends(find_material),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_read(db, material.course, current_user)
@@ -328,7 +328,7 @@ def download_material(
 def update_material(
     data: schemas.MaterialCreate,
     material=Depends(find_material),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_write(material.course, current_user)
@@ -339,7 +339,7 @@ def update_material(
 @router.delete("/materials/{material_id}", status_code=204)
 def delete_material(
     material=Depends(find_material),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     _ensure_course_material_write(material.course, current_user)

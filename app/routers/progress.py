@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_course, find_material, find_student
 
@@ -31,7 +31,7 @@ def update_material_progress(
     data: schemas.ProgressUpdate,
     student=Depends(find_student),
     material=Depends(find_material),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_student_progress_access(student, current_user)
@@ -64,7 +64,7 @@ def update_material_progress(
 def view_course_progress(
     student=Depends(find_student),
     course=Depends(find_course),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_student_progress_access(student, current_user)
@@ -93,7 +93,7 @@ def view_course_progress(
 )
 def view_all_student_progress(
     student=Depends(find_student),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_student_progress_access(student, current_user)

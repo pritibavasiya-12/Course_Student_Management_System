@@ -1,3 +1,5 @@
+"""Database engine, declarative Base, and request-scoped session dependency."""
+
 import os
 
 from dotenv import load_dotenv
@@ -15,7 +17,7 @@ SessionLocal = sessionmaker(bind=engine)
 
 
 class Base(DeclarativeBase):
-    pass
+    """Base class for all SQLAlchemy ORM models."""
 
 
 def get_db():

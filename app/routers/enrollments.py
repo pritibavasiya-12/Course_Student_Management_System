@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_course, find_enrollment, find_student
 
@@ -11,7 +11,7 @@ router = APIRouter(tags=["Enrollments"])
 @router.post("/enrollments", response_model=schemas.EnrollmentResponse, status_code=201)
 def enroll_student(
     data: schemas.EnrollmentCreate,
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     student = crud.get_student(db, data.student_id)
@@ -56,7 +56,7 @@ def enroll_student(
 )
 def list_student_courses(
     student=Depends(find_student),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     if current_user.role == "student" and (
@@ -75,7 +75,7 @@ def list_student_courses(
 )
 def list_course_students(
     course=Depends(find_course),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     if (
@@ -97,7 +97,7 @@ def list_course_students(
 def update_enrollment_status(
     data: schemas.EnrollmentStatusUpdate,
     enrollment=Depends(find_enrollment),
-    current_user: models.User = Depends(auth.require_roles("admin", "instructor")),
+    current_user: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     if (

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -11,7 +11,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 def _build_user_response(db: Session, user: models.User) -> schemas.UserResponse:
     student_id = None
     if user.role == "student":
-        student = auth.get_student_profile_for_user(db, user)
+        student = security.get_student_profile_for_user(db, user)
         if student is not None:
             student_id = student.id
     return schemas.UserResponse(
@@ -27,7 +27,7 @@ def _build_user_response(db: Session, user: models.User) -> schemas.UserResponse
 
 def _authenticate_user(db: Session, email: str, password: str) -> models.User:
     user = crud.get_user_by_email(db, email)
-    if user is None or not auth.verify_password(password, user.password_hash):
+    if user is None or not security.verify_password(password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -45,7 +45,7 @@ def register(data: schemas.UserRegister, db: Session = Depends(get_db)):
     if crud.get_user_by_email(db, data.email) is not None:
         raise HTTPException(status_code=409, detail="Email is already registered")
     user = crud.create_user(db, data)
-    token = auth.create_access_token(user)
+    token = security.create_access_token(user)
     return schemas.TokenResponse(
         access_token=token,
         user=_build_user_response(db, user),
@@ -55,7 +55,7 @@ def register(data: schemas.UserRegister, db: Session = Depends(get_db)):
 @router.post("/login", response_model=schemas.TokenResponse)
 def login(data: schemas.UserLogin, db: Session = Depends(get_db)):
     user = _authenticate_user(db, data.email, data.password)
-    token = auth.create_access_token(user)
+    token = security.create_access_token(user)
     return schemas.TokenResponse(
         access_token=token,
         user=_build_user_response(db, user),
@@ -69,13 +69,13 @@ def login_swagger_token(
 ):
     """OAuth2 form endpoint used by Swagger UI Authorize button."""
     user = _authenticate_user(db, form_data.username, form_data.password)
-    token = auth.create_access_token(user)
+    token = security.create_access_token(user)
     return {"access_token": token, "token_type": "bearer"}
 
 
 @router.get("/me", response_model=schemas.UserResponse)
 def get_me(
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     return _build_user_response(db, current_user)
@@ -83,7 +83,7 @@ def get_me(
 
 @router.get("/users", response_model=list[schemas.UserResponse])
 def list_users(
-    _admin: models.User = Depends(auth.require_roles("admin")),
+    _admin: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     users = crud.get_users(db)

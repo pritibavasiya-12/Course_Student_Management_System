@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_category
 
@@ -11,7 +11,7 @@ router = APIRouter(prefix="/categories", tags=["Categories"])
 @router.post("", response_model=schemas.CategoryResponse, status_code=201)
 def create_category(
     data: schemas.CategoryCreate,
-    _admin: models.User = Depends(auth.require_roles("admin")),
+    _admin: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     if crud.get_category_by_name(db, data.name) is not None:
@@ -21,7 +21,7 @@ def create_category(
 
 @router.get("", response_model=list[schemas.CategoryResponse])
 def list_categories(
-    _user: models.User = Depends(auth.get_current_user),
+    _user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     return crud.get_categories(db)
@@ -30,7 +30,7 @@ def list_categories(
 @router.get("/{category_id}", response_model=schemas.CategoryResponse)
 def view_category(
     category=Depends(find_category),
-    _user: models.User = Depends(auth.get_current_user),
+    _user: models.User = Depends(security.get_current_user),
 ):
     return category
 
@@ -39,7 +39,7 @@ def view_category(
 def update_category(
     data: schemas.CategoryCreate,
     category=Depends(find_category),
-    _admin: models.User = Depends(auth.require_roles("admin")),
+    _admin: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     existing = crud.get_category_by_name(db, data.name)
@@ -51,7 +51,7 @@ def update_category(
 @router.delete("/{category_id}", status_code=204)
 def delete_category(
     category=Depends(find_category),
-    _admin: models.User = Depends(auth.require_roles("admin")),
+    _admin: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     if crud.category_has_courses(db, category.id):

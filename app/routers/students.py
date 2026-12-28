@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from .. import auth, crud, models, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_student
 
@@ -24,7 +24,7 @@ def _ensure_student_access(student: models.Student, user: models.User) -> None:
 @router.post("", response_model=schemas.StudentResponse, status_code=201)
 def create_student(
     data: schemas.StudentCreate,
-    _staff: models.User = Depends(auth.require_roles("admin", "instructor")),
+    _staff: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     if crud.get_student_by_email(db, data.email) is not None:
@@ -35,7 +35,7 @@ def create_student(
 @router.get("", response_model=list[schemas.StudentResponse])
 def list_students(
     is_active: bool | None = None,
-    _staff: models.User = Depends(auth.require_roles("admin", "instructor")),
+    _staff: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     return crud.get_students(db, is_active)
@@ -44,7 +44,7 @@ def list_students(
 @router.get("/{student_id}", response_model=schemas.StudentResponse)
 def view_student(
     student=Depends(find_student),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
 ):
     _ensure_student_access(student, current_user)
     return student
@@ -54,7 +54,7 @@ def view_student(
 def update_student(
     data: schemas.StudentCreate,
     student=Depends(find_student),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
     _ensure_student_access(student, current_user)
@@ -67,7 +67,7 @@ def update_student(
 @router.patch("/{student_id}/activate", response_model=schemas.StudentResponse)
 def activate_student(
     student=Depends(find_student),
-    _staff: models.User = Depends(auth.require_roles("admin", "instructor")),
+    _staff: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     return crud.set_student_status(db, student, True)
@@ -76,7 +76,7 @@ def activate_student(
 @router.patch("/{student_id}/deactivate", response_model=schemas.StudentResponse)
 def deactivate_student(
     student=Depends(find_student),
-    _staff: models.User = Depends(auth.require_roles("admin", "instructor")),
+    _staff: models.User = Depends(security.require_roles("admin", "instructor")),
     db: Session = Depends(get_db),
 ):
     return crud.set_student_status(db, student, False)
@@ -85,7 +85,7 @@ def deactivate_student(
 @router.delete("/{student_id}", status_code=204)
 def delete_student(
     student=Depends(find_student),
-    _admin: models.User = Depends(auth.require_roles("admin")),
+    _admin: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     crud.delete_student(db, student)

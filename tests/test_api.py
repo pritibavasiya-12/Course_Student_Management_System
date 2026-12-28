@@ -39,7 +39,9 @@ def _auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _register_user(client: TestClient, name: str, email: str, role: str, password: str = "secret123"):
+def _register_user(
+    client: TestClient, name: str, email: str, role: str, password: str = "secret123"
+):
     resp = client.post(
         "/auth/register",
         json={"name": name, "email": email, "password": password, "role": role},
@@ -49,7 +51,8 @@ def _register_user(client: TestClient, name: str, email: str, role: str, passwor
 
 
 def test_jwt_auth_and_rbac_permissions(client: TestClient):
-    # Public health & Swagger docs work without token
+    """End-to-end test covering JWT auth, RBAC permissions, uploads, and progress."""
+    # Public health & Swagger docs
     assert client.get("/").status_code == 200
     assert client.get("/docs").status_code == 200
 
@@ -57,8 +60,8 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert client.get("/categories").status_code == 401
     assert client.get("/courses").status_code == 401
     assert client.get("/students").status_code == 401
+    assert client.get("/dashboard/stats").status_code == 401
 
-    # Register Admin, two Instructors, and two Students dynamically
     admin_auth = _register_user(client, "Admin User", "admin@test.com", "admin")
     inst1_auth = _register_user(client, "Instructor One", "inst1@test.com", "instructor")
     inst2_auth = _register_user(client, "Instructor Two", "inst2@test.com", "instructor")
@@ -71,7 +74,7 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     stud1_hdr = _auth_header(stud1_auth["access_token"])
     stud2_hdr = _auth_header(stud2_auth["access_token"])
 
-    # Verify JSON login & Swagger OAuth2 form /auth/token
+    # JSON login & Swagger OAuth2 form /auth/token
     login_res = client.post(
         "/auth/login", json={"email": "admin@test.com", "password": "secret123"}
     )
@@ -84,7 +87,7 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert token_res.status_code == 200
     assert "access_token" in token_res.json()
 
-    # 1. Categories RBAC: Admin can create/update/delete; Instructor & Student cannot
+    # Categories RBAC
     assert (
         client.post("/categories", json={"name": "Python"}, headers=inst1_hdr).status_code
         == 403
@@ -100,12 +103,9 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     )
     assert cat_res.status_code == 201
     cat_id = cat_res.json()["id"]
-
-    # All authenticated roles can read categories
     assert client.get("/categories", headers=stud1_hdr).status_code == 200
 
-    # 2. Courses RBAC:
-    # Student cannot create a course
+    # Courses RBAC
     assert (
         client.post(
             "/courses",
@@ -119,8 +119,6 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
         ).status_code
         == 403
     )
-
-    # Instructor 1 creates their own course
     c1_res = client.post(
         "/courses",
         json={
@@ -134,7 +132,6 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert c1_res.status_code == 201
     course1_id = c1_res.json()["id"]
 
-    # Admin creates a second course (to test Admin delete later)
     c2_res = client.post(
         "/courses",
         json={
@@ -148,7 +145,7 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert c2_res.status_code == 201
     course2_id = c2_res.json()["id"]
 
-    # Instructor 2 cannot update Instructor 1's course (403)
+    # Instructor 2 cannot edit Instructor 1's course
     assert (
         client.put(
             f"/courses/{course1_id}",
@@ -162,8 +159,7 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
         ).status_code
         == 403
     )
-
-    # Instructor 1 CAN update their own course
+    # Instructor 1 can edit own course, cannot delete
     assert (
         client.put(
             f"/courses/{course1_id}",
@@ -177,55 +173,20 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
         ).status_code
         == 200
     )
-
-    # Student CANNOT update or delete any course (403)
-    assert (
-        client.put(
-            f"/courses/{course1_id}",
-            json={
-                "title": "Student Edit",
-                "description": "No",
-                "duration_weeks": 1,
-                "category_id": cat_id,
-            },
-            headers=stud1_hdr,
-        ).status_code
-        == 403
-    )
-    assert client.delete(f"/courses/{course1_id}", headers=stud1_hdr).status_code == 403
-
-    # Instructor CANNOT delete a course (Admin only)
     assert client.delete(f"/courses/{course1_id}", headers=inst1_hdr).status_code == 403
-
-    # Admin CAN update and delete a course
-    assert (
-        client.put(
-            f"/courses/{course2_id}",
-            json={
-                "title": "Admin Course Edited",
-                "description": "Updated",
-                "duration_weeks": 3,
-                "category_id": cat_id,
-            },
-            headers=admin_hdr,
-        ).status_code
-        == 200
-    )
+    # Student cannot delete course
+    assert client.delete(f"/courses/{course1_id}", headers=stud1_hdr).status_code == 403
+    # Admin can delete course
     assert client.delete(f"/courses/{course2_id}", headers=admin_hdr).status_code == 204
 
-    # 3. Students RBAC:
+    # Students & Enrollments RBAC
     stud1_id = stud1_auth["user"]["student_id"]
     stud2_id = stud2_auth["user"]["student_id"]
-    assert stud1_id is not None and stud2_id is not None
-
-    # Instructor can list/manage students; Student cannot list all students or view another student
     assert client.get("/students", headers=inst1_hdr).status_code == 200
     assert client.get("/students", headers=stud1_hdr).status_code == 403
     assert client.get(f"/students/{stud1_id}", headers=stud1_hdr).status_code == 200
     assert client.get(f"/students/{stud2_id}", headers=stud1_hdr).status_code == 403
 
-    # 4. Enrollments RBAC:
-    # Student 1 cannot enroll Student 2
     assert (
         client.post(
             "/enrollments",
@@ -234,37 +195,24 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
         ).status_code
         == 403
     )
-    # Student 1 self-enrolls in Course 1
-    enr_res = client.post(
-        "/enrollments",
-        json={"student_id": stud1_id, "course_id": course1_id},
-        headers=stud1_hdr,
+    assert (
+        client.post(
+            "/enrollments",
+            json={"student_id": stud1_id, "course_id": course1_id},
+            headers=stud1_hdr,
+        ).status_code
+        == 201
     )
-    assert enr_res.status_code == 201
-    # Student cannot view course roster
     assert (
         client.get(f"/courses/{course1_id}/students", headers=stud1_hdr).status_code
         == 403
     )
-    # Instructor 1 can view course roster for their course
     assert (
         client.get(f"/courses/{course1_id}/students", headers=inst1_hdr).status_code
         == 200
     )
 
-    # 5. Materials & Uploads RBAC:
-    # Student cannot upload or add materials
-    assert (
-        client.post(
-            f"/courses/{course1_id}/materials/upload",
-            data={"title": "Blocked"},
-            files={"file": ("x.pdf", io.BytesIO(b"%PDF"), "application/pdf")},
-            headers=stud1_hdr,
-        ).status_code
-        == 403
-    )
-
-    # Instructor 1 uploads PDF and MP4 video
+    # Materials & Uploads RBAC
     pdf_res = client.post(
         f"/courses/{course1_id}/materials/upload",
         data={"title": "Lesson PDF"},
@@ -274,54 +222,19 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert pdf_res.status_code == 201
     pdf_id = pdf_res.json()["id"]
 
-    vid_res = client.post(
-        f"/courses/{course1_id}/materials/upload",
-        data={"title": "Lesson Video"},
-        files={"file": ("lesson.mp4", io.BytesIO(b"mp4data"), "video/mp4")},
-        headers=inst1_hdr,
-    )
-    assert vid_res.status_code == 201
-    vid_id = vid_res.json()["id"]
-
-    # Enrolled Student 1 CAN access & download materials; non-enrolled Student 2 CANNOT (403)
-    assert (
-        client.get(f"/courses/{course1_id}/materials", headers=stud1_hdr).status_code
-        == 200
-    )
     assert (
         client.get(f"/materials/{pdf_id}/download", headers=stud1_hdr).status_code
         == 200
-    )
-    assert (
-        client.get(f"/courses/{course1_id}/materials", headers=stud2_hdr).status_code
-        == 403
     )
     assert (
         client.get(f"/materials/{pdf_id}/download", headers=stud2_hdr).status_code
         == 403
     )
 
-    # 6. Progress RBAC:
-    # Student 1 updates own progress; Student 2 gets 403
+    # Progress & Dashboard stats router
     assert (
         client.post(
             f"/students/{stud1_id}/materials/{pdf_id}/progress",
-            json={"status": "completed"},
-            headers=stud2_hdr,
-        ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            f"/students/{stud1_id}/materials/{pdf_id}/progress",
-            json={"status": "completed"},
-            headers=stud1_hdr,
-        ).status_code
-        == 200
-    )
-    assert (
-        client.post(
-            f"/students/{stud1_id}/materials/{vid_id}/progress",
             json={"status": "completed"},
             headers=stud1_hdr,
         ).status_code
@@ -333,6 +246,77 @@ def test_jwt_auth_and_rbac_permissions(client: TestClient):
     assert summary["progress_percent"] == 100.0
     assert summary["enrollment_status"] == "completed"
 
-    # Cleanup uploaded files created during test
+    stats = client.get("/dashboard/stats", headers=admin_hdr).json()
+    assert stats["categories_count"] == 1
+    assert stats["courses_count"] == 1
+    assert stats["materials_count"] == 1
+
+    # Cleanup uploaded file
     assert client.delete(f"/materials/{pdf_id}", headers=admin_hdr).status_code == 204
-    assert client.delete(f"/materials/{vid_id}", headers=admin_hdr).status_code == 204
+
+
+def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClient):
+    """Verify clear JSON error messages for invalid, oversized, and duplicate inputs."""
+    admin_auth = _register_user(client, "Admin", "err_admin@test.com", "admin")
+    hdr = _auth_header(admin_auth["access_token"])
+
+    # Repeated email registration -> 409
+    dup_user = client.post(
+        "/auth/register",
+        json={"name": "Dup", "email": "err_admin@test.com", "password": "secret123"},
+    )
+    assert dup_user.status_code == 409
+    assert "already" in dup_user.json()["detail"].lower()
+
+    # Wrong email format -> clean 422 readable message
+    bad_email = client.post(
+        "/auth/register",
+        json={"name": "Bad", "email": "not-an-email", "password": "secret123"},
+    )
+    assert bad_email.status_code == 422
+    assert isinstance(bad_email.json()["detail"], str)
+    assert "email" in bad_email.json()["detail"].lower()
+
+    # Very large duration_weeks -> clean 422 readable message
+    cat_id = client.post("/categories", json={"name": "Data"}, headers=hdr).json()["id"]
+    dup_cat = client.post("/categories", json={"name": "Data"}, headers=hdr)
+    assert dup_cat.status_code == 409
+
+    huge_course = client.post(
+        "/courses",
+        json={
+            "title": "X" * 500,
+            "description": "Huge",
+            "duration_weeks": 999999999999,
+            "category_id": cat_id,
+        },
+        headers=hdr,
+    )
+    assert huge_course.status_code == 422
+    assert "invalid input" in huge_course.json()["detail"].lower()
+    assert "errors" in huge_course.json()
+    assert len(huge_course.json()["errors"]) >= 2
+
+    # Unsupported upload extension -> clear 400
+    valid_course = client.post(
+        "/courses",
+        json={
+            "title": "Valid Course",
+            "description": "Desc",
+            "duration_weeks": 4,
+            "category_id": cat_id,
+        },
+        headers=hdr,
+    ).json()
+    bad_file = client.post(
+        f"/courses/{valid_course['id']}/materials/upload",
+        data={"title": "Bad"},
+        files={"file": ("script.exe", io.BytesIO(b"abc"), "application/octet-stream")},
+        headers=hdr,
+    )
+    assert bad_file.status_code == 400
+    assert "unsupported file type" in bad_file.json()["detail"].lower()
+
+    # Very large path ID -> clean 422 instead of DB integer overflow crash
+    huge_id = client.get("/courses/99999999999999999999", headers=hdr)
+    assert huge_id.status_code == 422

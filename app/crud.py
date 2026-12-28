@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import auth, models, schemas
+from . import models, schemas, security
 
 
 # ---------- Users & Auth ----------
@@ -21,7 +21,7 @@ def create_user(db: Session, data: schemas.UserRegister) -> models.User:
     user = models.User(
         name=data.name,
         email=data.email.lower(),
-        password_hash=auth.hash_password(data.password),
+        password_hash=security.hash_password(data.password),
         role=data.role,
     )
     db.add(user)
