@@ -9,7 +9,6 @@ from .errors import register_exception_handlers
 from .routers import (
     categories,
     courses,
-    dashboard,
     enrollments,
     materials,
     progress,
@@ -36,7 +35,6 @@ app = FastAPI(
 
 register_exception_handlers(app)
 
-app.include_router(dashboard.router)
 app.include_router(categories.router)
 app.include_router(courses.router)
 app.include_router(students.router)
