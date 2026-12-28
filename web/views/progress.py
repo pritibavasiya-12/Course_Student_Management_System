@@ -11,7 +11,7 @@ def render():
         icon="📈",
     )
 
-    ok_s, students = api.get_data("/students")
+    ok_s, students = api.get_data("/students", params={"limit": 200})
     if not ok_s:
         st.error(students)
         return
@@ -20,16 +20,25 @@ def render():
         return
 
     with st.container(border=True):
-        student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
-        sel_student = st.selectbox("Select Student", list(student_map.keys()))
-        student_id = student_map[sel_student]
+        c1, c2, c3 = st.columns([2, 1, 1])
+        with c1:
+            student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
+            sel_student = st.selectbox("Select Student", list(student_map.keys()))
+            student_id = student_map[sel_student]
+        with c2:
+            page_size = st.selectbox("Courses / Page", [5, 10, 20, 50], index=1)
+        with c3:
+            page = st.number_input("Page", min_value=1, value=1, step=1)
 
-    ok, summaries = api.get_data(f"/students/{student_id}/progress")
+    ok, summaries = api.get_data(
+        f"/students/{student_id}/progress",
+        params={"limit": int(page_size), "offset": (int(page) - 1) * int(page_size)},
+    )
     if not ok:
         st.error(summaries)
         return
     if not summaries:
-        st.info("This student is not enrolled in any courses yet.")
+        st.info("No enrolled courses found on this page.")
         return
 
     st.write("")
@@ -53,6 +62,10 @@ def render():
 
             st.write("")
             st.progress(min(max(summary["progress_percent"] / 100.0, 0.0), 1.0))
+
+            if summary["enrollment_status"] == "dropped":
+                st.warning("This enrollment is dropped — progress cannot be updated.")
+                continue
 
             if not summary["materials"]:
                 st.caption("No learning materials added to this course yet.")

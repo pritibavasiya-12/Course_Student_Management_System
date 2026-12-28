@@ -1,6 +1,6 @@
 """Course management endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, schemas
@@ -22,10 +22,12 @@ def create_course(data: schemas.CourseCreate, db: Session = Depends(get_db)):
 def list_courses(
     is_active: bool | None = None,
     category_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
-    """List courses with optional status and category filters."""
-    return crud.get_courses(db, is_active, category_id)
+    """List paginated courses with optional status and category filters."""
+    return crud.get_courses(db, is_active, category_id, limit=limit, offset=offset)
 
 
 @router.get("/{course_id}", response_model=schemas.CourseResponse)

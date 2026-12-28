@@ -5,6 +5,8 @@ import streamlit as st
 from web import api
 from web.styles import render_kpi_card, render_page_header
 
+DOB_MIN = date(1920, 1, 1)
+
 
 def render():
     render_page_header(
@@ -21,7 +23,12 @@ def render():
                 email = st.text_input("Email")
             with c2:
                 phone = st.text_input("Phone Number")
-                dob = st.date_input("Date of Birth (optional)", value=None)
+                dob = st.date_input(
+                    "Date of Birth (optional)",
+                    value=None,
+                    min_value=DOB_MIN,
+                    max_value=date.today(),
+                )
             address = st.text_area("Address (optional)", height=70)
             if st.form_submit_button("Register Student", type="primary"):
                 payload = {
@@ -40,8 +47,15 @@ def render():
 
     st.write("")
     with st.container(border=True):
-        status_filter = st.selectbox("Filter by Status", ["All", "Active", "Inactive"])
-        params = {}
+        f1, f2, f3 = st.columns([2, 1, 1])
+        with f1:
+            status_filter = st.selectbox("Filter by Status", ["All", "Active", "Inactive"])
+        with f2:
+            page_size = st.selectbox("Page Size", [10, 25, 50, 100], index=1)
+        with f3:
+            page = st.number_input("Page", min_value=1, value=1, step=1)
+
+        params = {"limit": int(page_size), "offset": (int(page) - 1) * int(page_size)}
         if status_filter == "Active":
             params["is_active"] = "true"
         elif status_filter == "Inactive":
@@ -55,14 +69,14 @@ def render():
         active_count = sum(1 for s in students if s["is_active"])
         m1, m2 = st.columns(2)
         with m1:
-            render_kpi_card("Matching Students", len(students), "Current filter view", "🎓", "#EFF6FF")
+            render_kpi_card("Students on Page", len(students), f"Page {int(page)}", "🎓", "#EFF6FF")
         with m2:
-            render_kpi_card("Active Students", active_count, "Eligible to enroll", "✅", "#ECFDF5")
+            render_kpi_card("Active on Page", active_count, "Eligible to enroll", "✅", "#ECFDF5")
 
         st.write("")
         st.subheader("Student Directory")
         if not students:
-            st.info("No students found. Register one above.")
+            st.info("No students found on this page.")
             return
 
         st.dataframe(students, use_container_width=True, hide_index=True)
@@ -86,7 +100,12 @@ def render():
                         if selected.get("date_of_birth")
                         else None
                     )
-                    new_dob = st.date_input("Date of Birth", value=existing_dob)
+                    new_dob = st.date_input(
+                        "Date of Birth",
+                        value=existing_dob,
+                        min_value=DOB_MIN,
+                        max_value=date.today(),
+                    )
                 new_address = st.text_area(
                     "Address", value=selected.get("address") or "", height=70
                 )

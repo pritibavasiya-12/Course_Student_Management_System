@@ -1,6 +1,6 @@
 """Course category management endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, schemas
@@ -19,9 +19,13 @@ def create_category(data: schemas.CategoryCreate, db: Session = Depends(get_db))
 
 
 @router.get("", response_model=list[schemas.CategoryResponse])
-def list_categories(db: Session = Depends(get_db)):
-    """List all course categories."""
-    return crud.get_categories(db)
+def list_categories(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """List paginated course categories."""
+    return crud.get_categories(db, limit=limit, offset=offset)
 
 
 @router.get("/{category_id}", response_model=schemas.CategoryResponse)

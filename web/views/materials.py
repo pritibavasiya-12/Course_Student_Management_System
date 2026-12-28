@@ -53,26 +53,17 @@ def _is_valid_url(value: str) -> bool:
 def _source_label(file_url: str) -> str:
     if file_url.startswith("/uploads/"):
         return "Uploaded"
-    if _is_valid_url(file_url):
-        return "External URL"
-    return "Local Path"
-
-
-def _local_file_exists(file_url: str) -> Path | None:
-    if file_url.startswith("/uploads/") or _is_valid_url(file_url):
-        return None
-    p = Path(file_url)
-    return p if p.is_file() else None
+    return "Web Link"
 
 
 def render():
     render_page_header(
         "Course Material Management",
-        "Add PDFs, documents, images, or videos using a File URL / Video Link, local path, or direct file upload.",
+        "Add PDFs, documents, images, or videos using a web URL or direct file upload.",
         icon="📁",
     )
 
-    ok_c, courses = api.get_data("/courses")
+    ok_c, courses = api.get_data("/courses", params={"limit": 200})
     if not ok_c:
         st.error(courses)
         return
@@ -109,9 +100,9 @@ def render():
             key=f"mat_desc_{course_id}",
         )
 
-        file_url_or_path = st.text_input(
-            "File URL or Video Link (or Local File Path)",
-            placeholder="https://example.com/resource.pdf  or  C:\\path\\to\\file.mp4",
+        file_url = st.text_input(
+            "File URL or Video Link (http:// or https://)",
+            placeholder="https://example.com/resource.pdf",
             key=f"mat_url_{course_id}",
         )
 
@@ -158,9 +149,11 @@ def render():
                     st.rerun()
                 else:
                     st.error(res)
-            elif file_url_or_path.strip():
-                cleaned = file_url_or_path.strip().strip('"')
-                if _is_valid_url(cleaned):
+            elif file_url.strip():
+                cleaned = file_url.strip()
+                if not _is_valid_url(cleaned):
+                    st.error("Only valid http:// or https:// web links and uploaded files are allowed.")
+                else:
                     file_name = Path(urlparse(cleaned).path).name or None
                     ok, res = api.post_data(
                         f"/courses/{course_id}/materials",
@@ -177,35 +170,12 @@ def render():
                         st.rerun()
                     else:
                         st.error(res)
-                else:
-                    target = Path(cleaned)
-                    if not target.is_file():
-                        st.error("Enter a valid http(s) URL, an existing local file path, or upload a file.")
-                    else:
-                        detected_type = EXT_TO_TYPE.get(target.suffix.lower(), material_type)
-                        ok, res = api.post_data(
-                            f"/courses/{course_id}/materials",
-                            {
-                                "title": final_title,
-                                "description": description.strip() or None,
-                                "material_type": detected_type,
-                                "file_name": target.name,
-                                "file_url": str(target),
-                            },
-                        )
-                        if ok:
-                            st.success(
-                                f"Saved local file '{target.name}' ({format_file_size(target.stat().st_size)})."
-                            )
-                            st.rerun()
-                        else:
-                            st.error(res)
             else:
-                st.error("Please provide a File URL / Video Link, a local file path, or upload a file.")
+                st.error("Please enter a valid web URL or upload a file.")
 
     st.write("")
 
-    ok, materials = api.get_data(f"/courses/{course_id}/materials")
+    ok, materials = api.get_data(f"/courses/{course_id}/materials", params={"limit": 100})
     if not ok:
         st.error(materials)
         return
@@ -223,7 +193,6 @@ def render():
                 "type": m["material_type"],
                 "file_name": m.get("file_name") or "-",
                 "source": _source_label(m["file_url"]),
-                "status": "Uploaded" if m["file_url"].startswith("/uploads/") else "Linked",
                 "created_at": m["created_at"],
             }
             for m in materials
@@ -248,13 +217,8 @@ def render():
             if selected.get("description"):
                 st.caption(selected["description"])
 
-            if selected["material_type"] == "video":
-                if source == "Uploaded":
-                    st.video(api.get_download_url(selected["id"]))
-                else:
-                    local_vid = _local_file_exists(selected["file_url"])
-                    if local_vid is not None:
-                        st.video(str(local_vid))
+            if selected["material_type"] == "video" and source == "Uploaded":
+                st.video(api.get_download_url(selected["id"]))
             elif selected["material_type"] == "video_link" and _is_valid_url(selected["file_url"]):
                 st.video(selected["file_url"])
             elif selected["material_type"] == "image":
@@ -262,37 +226,16 @@ def render():
                     st.image(api.get_download_url(selected["id"]), use_container_width=True)
                 elif _is_valid_url(selected["file_url"]):
                     st.image(selected["file_url"], use_container_width=True)
-                else:
-                    local_img = _local_file_exists(selected["file_url"])
-                    if local_img is not None:
-                        st.image(str(local_img), use_container_width=True)
 
         with p_col2:
-            if source == "External URL":
+            if source == "Web Link":
                 st.link_button("🌐 Open Link", selected["file_url"], use_container_width=True)
-            elif source == "Uploaded":
+            else:
                 st.link_button(
                     "⬇️ Download File",
                     api.get_download_url(selected["id"]),
                     use_container_width=True,
                 )
-            else:
-                local_file = _local_file_exists(selected["file_url"])
-                if local_file is not None:
-                    if local_file.stat().st_size <= 50 * 1024 * 1024:
-                        with local_file.open("rb") as fh:
-                            st.download_button(
-                                "⬇️ Download File",
-                                data=fh.read(),
-                                file_name=local_file.name,
-                                use_container_width=True,
-                            )
-                    else:
-                        st.caption(
-                            f"Large local file ({format_file_size(local_file.stat().st_size)}) at `{local_file}`"
-                        )
-                else:
-                    st.warning("Local file no longer exists on disk.")
 
             if st.button("🗑️ Delete Material", type="secondary", use_container_width=True):
                 ok_d, res_d = api.delete_data(f"/materials/{selected['id']}")
@@ -320,9 +263,8 @@ def render():
                 )
                 new_type = st.selectbox("Type", all_types, index=idx)
                 new_file_url = st.text_input(
-                    "File URL / Video Link / Local Path",
+                    "Web URL (leave as-is for uploaded file)",
                     value=selected["file_url"],
-                    disabled=source == "Uploaded",
                 )
             new_desc = st.text_area(
                 "Description", value=selected.get("description") or "", height=70
@@ -335,9 +277,7 @@ def render():
                         "description": new_desc.strip() or None,
                         "material_type": new_type,
                         "file_name": new_file_name.strip() or None,
-                        "file_url": selected["file_url"]
-                        if source == "Uploaded"
-                        else new_file_url.strip(),
+                        "file_url": new_file_url.strip(),
                     },
                 )
                 if ok_u:

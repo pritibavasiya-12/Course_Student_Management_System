@@ -1,9 +1,9 @@
-"""Database CRUD operations for categories, courses, students, enrollments, materials, and progress."""
+"""Database CRUD operations with batched progress loading, pagination, and UTC timestamps."""
 
-from datetime import datetime, timezone
+from collections import defaultdict
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, joinedload
 
 from . import models, schemas
 
@@ -20,9 +20,9 @@ def create_category(db: Session, data: schemas.CategoryCreate):
     return category
 
 
-def get_categories(db: Session):
-    """Return all categories ordered by ID."""
-    query = select(models.Category).order_by(models.Category.id)
+def get_categories(db: Session, limit: int = 50, offset: int = 0):
+    """Return paginated categories ordered by ID."""
+    query = select(models.Category).order_by(models.Category.id).limit(limit).offset(offset)
     return db.scalars(query).all()
 
 
@@ -73,15 +73,23 @@ def create_course(db: Session, data: schemas.CourseCreate):
 
 
 def get_courses(
-    db: Session, is_active: bool | None = None, category_id: int | None = None
+    db: Session,
+    is_active: bool | None = None,
+    category_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ):
-    """List courses with optional active-status and category filters."""
-    query = select(models.Course).order_by(models.Course.id)
+    """List paginated courses with optional active-status and category filters."""
+    query = (
+        select(models.Course)
+        .options(joinedload(models.Course.category))
+        .order_by(models.Course.id)
+    )
     if is_active is not None:
         query = query.where(models.Course.is_active == is_active)
     if category_id is not None:
         query = query.where(models.Course.category_id == category_id)
-    return db.scalars(query).all()
+    return db.scalars(query.limit(limit).offset(offset)).all()
 
 
 def get_course(db: Session, course_id: int):
@@ -126,12 +134,17 @@ def create_student(db: Session, data: schemas.StudentCreate):
     return student
 
 
-def get_students(db: Session, is_active: bool | None = None):
-    """List students with optional active-status filter."""
+def get_students(
+    db: Session,
+    is_active: bool | None = None,
+    limit: int = 50,
+    offset: int = 0,
+):
+    """List paginated students with optional active-status filter."""
     query = select(models.Student).order_by(models.Student.id)
     if is_active is not None:
         query = query.where(models.Student.is_active == is_active)
-    return db.scalars(query).all()
+    return db.scalars(query.limit(limit).offset(offset)).all()
 
 
 def get_student(db: Session, student_id: int):
@@ -140,7 +153,7 @@ def get_student(db: Session, student_id: int):
 
 
 def get_student_by_email(db: Session, email: str):
-    """Fetch a student by email (case-insensitive via lowercase storage)."""
+    """Fetch a student by email (lowercase storage)."""
     query = select(models.Student).where(models.Student.email == email.lower())
     return db.scalar(query)
 
@@ -198,22 +211,32 @@ def create_enrollment(db: Session, data: schemas.EnrollmentCreate):
     return enrollment
 
 
-def get_student_enrollments(db: Session, student_id: int):
-    """List all enrollments for a student."""
+def get_student_enrollments(
+    db: Session, student_id: int, limit: int = 50, offset: int = 0
+):
+    """List paginated enrollments for a student with eager-loaded courses."""
     query = (
         select(models.Enrollment)
+        .options(joinedload(models.Enrollment.course).joinedload(models.Course.category))
         .where(models.Enrollment.student_id == student_id)
         .order_by(models.Enrollment.id)
+        .limit(limit)
+        .offset(offset)
     )
     return db.scalars(query).all()
 
 
-def get_course_enrollments(db: Session, course_id: int):
-    """List all enrollments for a course."""
+def get_course_enrollments(
+    db: Session, course_id: int, limit: int = 50, offset: int = 0
+):
+    """List paginated enrollments for a course with eager-loaded students."""
     query = (
         select(models.Enrollment)
+        .options(joinedload(models.Enrollment.student))
         .where(models.Enrollment.course_id == course_id)
         .order_by(models.Enrollment.id)
+        .limit(limit)
+        .offset(offset)
     )
     return db.scalars(query).all()
 
@@ -228,24 +251,66 @@ def update_enrollment_status(
     return enrollment
 
 
+def count_course_material_completion(
+    db: Session, student_id: int, course_id: int
+) -> tuple[int, int]:
+    """Return (completed_count, total_materials) for a student in a course."""
+    total = (
+        db.scalar(
+            select(func.count(models.Material.id)).where(
+                models.Material.course_id == course_id
+            )
+        )
+        or 0
+    )
+    if total == 0:
+        return 0, 0
+    completed = (
+        db.scalar(
+            select(func.count(models.MaterialProgress.id))
+            .join(models.Material, models.MaterialProgress.material_id == models.Material.id)
+            .where(
+                models.Material.course_id == course_id,
+                models.MaterialProgress.student_id == student_id,
+                models.MaterialProgress.status == "completed",
+            )
+        )
+        or 0
+    )
+    return completed, total
+
+
 # ---------- Materials ----------
 
 
 def create_material(db: Session, course_id: int, data: schemas.MaterialCreate):
-    """Create and persist a learning material linked to a course."""
+    """Create a learning material and reopen any previously completed enrollments."""
     material = models.Material(course_id=course_id, **data.model_dump())
     db.add(material)
+    # Adding a new material means previously completed enrollments have unfinished work.
+    db.execute(
+        update(models.Enrollment)
+        .where(
+            models.Enrollment.course_id == course_id,
+            models.Enrollment.status == "completed",
+        )
+        .values(status="active")
+    )
     db.commit()
     db.refresh(material)
     return material
 
 
-def get_course_materials(db: Session, course_id: int):
-    """List all learning materials belonging to a course."""
+def get_course_materials(
+    db: Session, course_id: int, limit: int = 100, offset: int = 0
+):
+    """List paginated learning materials belonging to a course."""
     query = (
         select(models.Material)
         .where(models.Material.course_id == course_id)
         .order_by(models.Material.id)
+        .limit(limit)
+        .offset(offset)
     )
     return db.scalars(query).all()
 
@@ -253,6 +318,18 @@ def get_course_materials(db: Session, course_id: int):
 def get_material(db: Session, material_id: int):
     """Fetch a single learning material by primary key."""
     return db.get(models.Material, material_id)
+
+
+def count_materials_using_url(
+    db: Session, file_url: str, exclude_id: int | None = None
+) -> int:
+    """Count how many material records reference the given file_url."""
+    query = select(func.count(models.Material.id)).where(
+        models.Material.file_url == file_url
+    )
+    if exclude_id is not None:
+        query = query.where(models.Material.id != exclude_id)
+    return db.scalar(query) or 0
 
 
 def update_material(
@@ -282,8 +359,8 @@ def upsert_material_progress(
     enrollment: models.Enrollment,
     status: str,
 ):
-    """Create or update a student's progress on a material and sync course completion."""
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    """Create or update a student's progress using UTC timestamps and sync course status."""
+    now = models.utc_now()
 
     query = select(models.MaterialProgress).where(
         models.MaterialProgress.student_id == student_id,
@@ -310,16 +387,11 @@ def upsert_material_progress(
     db.refresh(progress)
 
     if enrollment.status != "dropped":
-        materials = get_course_materials(db, material.course_id)
-        if materials:
-            material_ids = [m.id for m in materials]
-            completed_query = select(models.MaterialProgress.id).where(
-                models.MaterialProgress.student_id == student_id,
-                models.MaterialProgress.material_id.in_(material_ids),
-                models.MaterialProgress.status == "completed",
-            )
-            completed_count = len(db.scalars(completed_query).all())
-            new_status = "completed" if completed_count == len(materials) else "active"
+        completed_count, total = count_course_material_completion(
+            db, student_id, material.course_id
+        )
+        if total > 0:
+            new_status = "completed" if completed_count == total else "active"
             if enrollment.status != new_status:
                 enrollment.status = new_status
                 db.commit()
@@ -327,22 +399,13 @@ def upsert_material_progress(
     return progress
 
 
-def build_course_progress_summary(
-    db: Session, student_id: int, course: models.Course, enrollment: models.Enrollment
+def _summarize_from_maps(
+    student_id: int,
+    course: models.Course,
+    enrollment: models.Enrollment,
+    materials: list[models.Material],
+    progress_map: dict[int, models.MaterialProgress],
 ) -> schemas.CourseProgressSummary:
-    """Compute material completion counts, percentage, and item details for a course."""
-    materials = get_course_materials(db, course.id)
-    material_ids = [m.id for m in materials]
-
-    progress_map: dict[int, models.MaterialProgress] = {}
-    if material_ids:
-        query = select(models.MaterialProgress).where(
-            models.MaterialProgress.student_id == student_id,
-            models.MaterialProgress.material_id.in_(material_ids),
-        )
-        for record in db.scalars(query).all():
-            progress_map[record.material_id] = record
-
     items: list[schemas.MaterialProgressItem] = []
     started_count = 0
     completed_count = 0
@@ -387,3 +450,65 @@ def build_course_progress_summary(
         progress_percent=percent,
         materials=items,
     )
+
+
+def build_course_progress_summary(
+    db: Session, student_id: int, course: models.Course, enrollment: models.Enrollment
+) -> schemas.CourseProgressSummary:
+    """Compute material completion summary for one student in one course."""
+    materials = list(get_course_materials(db, course.id, limit=1000, offset=0))
+    material_ids = [m.id for m in materials]
+
+    progress_map: dict[int, models.MaterialProgress] = {}
+    if material_ids:
+        query = select(models.MaterialProgress).where(
+            models.MaterialProgress.student_id == student_id,
+            models.MaterialProgress.material_id.in_(material_ids),
+        )
+        for record in db.scalars(query).all():
+            progress_map[record.material_id] = record
+
+    return _summarize_from_maps(student_id, course, enrollment, materials, progress_map)
+
+
+def build_all_course_progress_summaries(
+    db: Session, student_id: int, enrollments: list[models.Enrollment]
+) -> list[schemas.CourseProgressSummary]:
+    """Compute progress summaries for multiple courses in just 2 batched SQL queries (no N+1)."""
+    if not enrollments:
+        return []
+
+    course_ids = [e.course_id for e in enrollments]
+    materials_by_course: dict[int, list[models.Material]] = defaultdict(list)
+    all_material_ids: list[int] = []
+
+    mat_rows = db.scalars(
+        select(models.Material)
+        .where(models.Material.course_id.in_(course_ids))
+        .order_by(models.Material.id)
+    ).all()
+    for m in mat_rows:
+        materials_by_course[m.course_id].append(m)
+        all_material_ids.append(m.id)
+
+    progress_map: dict[int, models.MaterialProgress] = {}
+    if all_material_ids:
+        prog_rows = db.scalars(
+            select(models.MaterialProgress).where(
+                models.MaterialProgress.student_id == student_id,
+                models.MaterialProgress.material_id.in_(all_material_ids),
+            )
+        ).all()
+        for p in prog_rows:
+            progress_map[p.material_id] = p
+
+    return [
+        _summarize_from_maps(
+            student_id,
+            e.course,
+            e,
+            materials_by_course.get(e.course_id, []),
+            progress_map,
+        )
+        for e in enrollments
+    ]

@@ -1,6 +1,6 @@
-"""Student learning progress tracking endpoints."""
+"""Student learning progress tracking endpoints with batched queries and pagination."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, schemas
@@ -20,13 +20,18 @@ def update_material_progress(
     material=Depends(find_material),
     db: Session = Depends(get_db),
 ):
-    """Mark a learning material as started or completed for an enrolled student."""
+    """Mark a learning material as started or completed (blocks dropped enrollments)."""
     enrollment = crud.get_enrollment_by_student_and_course(
         db, student.id, material.course_id
     )
     if enrollment is None:
         raise HTTPException(
             status_code=400, detail="Student is not enrolled in this course"
+        )
+    if enrollment.status == "dropped":
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot record progress for a dropped enrollment.",
         )
     return crud.upsert_material_progress(
         db, student.id, material, enrollment, data.status
@@ -58,11 +63,13 @@ def view_course_progress(
     response_model=list[schemas.CourseProgressSummary],
 )
 def view_all_student_progress(
-    student=Depends(find_student), db: Session = Depends(get_db)
+    student=Depends(find_student),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
 ):
-    """Return completion summaries across all courses a student is enrolled in."""
-    enrollments = crud.get_student_enrollments(db, student.id)
-    return [
-        crud.build_course_progress_summary(db, student.id, e.course, e)
-        for e in enrollments
-    ]
+    """Return paginated, batched progress summaries across a student's enrolled courses."""
+    enrollments = list(
+        crud.get_student_enrollments(db, student.id, limit=limit, offset=offset)
+    )
+    return crud.build_all_course_progress_summaries(db, student.id, enrollments)

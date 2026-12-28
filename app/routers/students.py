@@ -1,6 +1,6 @@
 """Student management endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, schemas
@@ -19,9 +19,14 @@ def create_student(data: schemas.StudentCreate, db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[schemas.StudentResponse])
-def list_students(is_active: bool | None = None, db: Session = Depends(get_db)):
-    """List students with optional active-status filter."""
-    return crud.get_students(db, is_active)
+def list_students(
+    is_active: bool | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """List paginated students with optional active-status filter."""
+    return crud.get_students(db, is_active, limit=limit, offset=offset)
 
 
 @router.get("/{student_id}", response_model=schemas.StudentResponse)

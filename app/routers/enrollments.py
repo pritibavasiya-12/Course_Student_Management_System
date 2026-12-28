@@ -1,6 +1,6 @@
-"""Course enrollment and roster endpoints."""
+"""Course enrollment and roster endpoints with completion validation and pagination."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from .. import crud, schemas
@@ -40,18 +40,28 @@ def enroll_student(data: schemas.EnrollmentCreate, db: Session = Depends(get_db)
     "/students/{student_id}/courses",
     response_model=list[schemas.EnrolledCourseResponse],
 )
-def list_student_courses(student=Depends(find_student), db: Session = Depends(get_db)):
-    """List all courses a student is enrolled in."""
-    return crud.get_student_enrollments(db, student.id)
+def list_student_courses(
+    student=Depends(find_student),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """List paginated courses a student is enrolled in."""
+    return crud.get_student_enrollments(db, student.id, limit=limit, offset=offset)
 
 
 @router.get(
     "/courses/{course_id}/students",
     response_model=list[schemas.EnrolledStudentResponse],
 )
-def list_course_students(course=Depends(find_course), db: Session = Depends(get_db)):
-    """List all students enrolled in a course."""
-    return crud.get_course_enrollments(db, course.id)
+def list_course_students(
+    course=Depends(find_course),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """List paginated students enrolled in a course."""
+    return crud.get_course_enrollments(db, course.id, limit=limit, offset=offset)
 
 
 @router.patch(
@@ -63,5 +73,18 @@ def update_enrollment_status(
     enrollment=Depends(find_enrollment),
     db: Session = Depends(get_db),
 ):
-    """Update an enrollment's status (active, completed, or dropped)."""
+    """Update enrollment status; blocks marking 'completed' while course materials remain unfinished."""
+    if data.status == "completed":
+        completed, total = crud.count_course_material_completion(
+            db, enrollment.student_id, enrollment.course_id
+        )
+        if total > 0 and completed < total:
+            remaining = total - completed
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot mark course as completed while {remaining} of {total} "
+                    "learning material(s) are unfinished."
+                ),
+            )
     return crud.update_enrollment_status(db, enrollment, data.status)

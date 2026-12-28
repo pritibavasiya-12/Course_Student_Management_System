@@ -1,11 +1,11 @@
-"""Course learning material endpoints including chunked file and video uploads."""
+"""Course learning material endpoints — web links and chunked uploads ONLY (no arbitrary server paths)."""
 
 import mimetypes
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -49,46 +49,46 @@ MAX_DOC_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 MAX_VIDEO_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
 
 
+def _resolve_managed_upload(file_url: str) -> Path | None:
+    """Resolve ONLY paths strictly inside UPLOADS_DIR (blocks path traversal & server file reads)."""
+    if not file_url or not file_url.startswith("/uploads/"):
+        return None
+    rel = file_url.removeprefix("/uploads/").lstrip("/\\")
+    uploads_root = UPLOADS_DIR.resolve()
+    candidate = (uploads_root / rel).resolve()
+    if uploads_root not in candidate.parents:
+        return None
+    return candidate if candidate.is_file() else None
+
+
 def _validate_material_reference(file_url: str) -> None:
-    """Validate that file_url is either a valid http(s) URL, upload ref, or existing local file path."""
+    """Allow ONLY valid http(s) web links or existing managed uploads inside uploads/."""
     cleaned = file_url.strip()
     if cleaned.startswith("/uploads/"):
+        if _resolve_managed_upload(cleaned) is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Referenced uploaded file does not exist or is invalid.",
+            )
         return
     parsed = urlparse(cleaned)
     if parsed.scheme in ("http", "https") and parsed.netloc:
         return
-    local_path = Path(cleaned)
-    if local_path.is_file():
-        return
     raise HTTPException(
         status_code=400,
-        detail="Provide a valid http/https URL or an existing local file path.",
+        detail="Only valid http/https web links and uploaded files are allowed.",
     )
 
 
-def _remove_managed_upload(file_url: str) -> None:
-    """Safely delete a file stored inside our managed uploads/ directory."""
+def _delete_upload_if_unused(db: Session, file_url: str) -> None:
+    """Delete a managed upload file ONLY when no material record still references it."""
     if not file_url or not file_url.startswith("/uploads/"):
         return
-    rel = file_url.removeprefix("/uploads/").lstrip("/")
-    target = (UPLOADS_DIR / rel).resolve()
-    if UPLOADS_DIR.resolve() in target.parents and target.is_file():
+    if crud.count_materials_using_url(db, file_url) > 0:
+        return
+    target = _resolve_managed_upload(file_url)
+    if target is not None:
         target.unlink(missing_ok=True)
-
-
-def _resolve_material_file(file_url: str) -> Path | None:
-    """Return local Path if material points to a managed upload or existing local file."""
-    if file_url.startswith("/uploads/"):
-        rel = file_url.removeprefix("/uploads/").lstrip("/")
-        candidate = (UPLOADS_DIR / rel).resolve()
-        if UPLOADS_DIR.resolve() in candidate.parents and candidate.is_file():
-            return candidate
-        return None
-    parsed = urlparse(file_url)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
-        return None
-    candidate = Path(file_url)
-    return candidate if candidate.is_file() else None
 
 
 @router.post(
@@ -101,7 +101,7 @@ def add_material(
     course=Depends(find_course),
     db: Session = Depends(get_db),
 ):
-    """Add a learning material using a valid URL or local file path."""
+    """Add a learning material using a web link (http/https) or managed upload reference."""
     _validate_material_reference(data.file_url)
     return crud.create_material(db, course.id, data)
 
@@ -119,7 +119,7 @@ async def upload_material(
     course=Depends(find_course),
     db: Session = Depends(get_db),
 ):
-    """Stream an uploaded document, image, or video file to disk in 1 MB chunks."""
+    """Stream an uploaded document, image, or video file to uploads/ in 1 MB chunks."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Uploaded file must have a filename.")
 
@@ -195,9 +195,14 @@ async def upload_material(
     "/courses/{course_id}/materials",
     response_model=list[schemas.MaterialResponse],
 )
-def list_course_materials(course=Depends(find_course), db: Session = Depends(get_db)):
-    """List all learning materials for a course."""
-    return crud.get_course_materials(db, course.id)
+def list_course_materials(
+    course=Depends(find_course),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """List paginated learning materials for a course."""
+    return crud.get_course_materials(db, course.id, limit=limit, offset=offset)
 
 
 @router.get("/materials/{material_id}", response_model=schemas.MaterialResponse)
@@ -208,12 +213,12 @@ def view_material(material=Depends(find_material)):
 
 @router.get("/materials/{material_id}/download")
 def download_material(material=Depends(find_material)):
-    """Download or stream an uploaded/local material file."""
-    file_path = _resolve_material_file(material.file_url)
+    """Download or stream an uploaded file strictly inside uploads/ (never arbitrary server paths)."""
+    file_path = _resolve_managed_upload(material.file_url)
     if file_path is None:
         raise HTTPException(
             status_code=404,
-            detail="No downloadable local file found for this material.",
+            detail="No downloadable uploaded file exists for this material.",
         )
     media_type, _ = mimetypes.guess_type(material.file_name or file_path.name)
     return FileResponse(
@@ -229,14 +234,18 @@ def update_material(
     material=Depends(find_material),
     db: Session = Depends(get_db),
 ):
-    """Update learning material metadata."""
+    """Update material metadata and safely delete any replaced upload no longer referenced."""
     _validate_material_reference(data.file_url)
-    return crud.update_material(db, material, data)
+    old_url = material.file_url
+    updated = crud.update_material(db, material, data)
+    if old_url != updated.file_url:
+        _delete_upload_if_unused(db, old_url)
+    return updated
 
 
 @router.delete("/materials/{material_id}", status_code=204)
 def delete_material(material=Depends(find_material), db: Session = Depends(get_db)):
-    """Delete a learning material and remove its managed upload from disk."""
+    """Delete a material record and remove its uploaded file ONLY if no other record uses it."""
     old_url = material.file_url
     crud.delete_material(db, material)
-    _remove_managed_upload(old_url)
+    _delete_upload_if_unused(db, old_url)

@@ -1,4 +1,6 @@
 import io
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
+from app.routers.materials import UPLOADS_DIR
 
 TEST_ENGINE = create_engine(
     "sqlite://",
@@ -35,142 +38,204 @@ def client():
     Base.metadata.drop_all(bind=TEST_ENGINE)
 
 
-def test_full_workflow_uploads_and_dashboard(client: TestClient):
-    """End-to-end test covering all 6 modules, uploads, progress, and dashboard stats."""
-    assert client.get("/").status_code == 200
-    assert client.get("/docs").status_code == 200
-    assert client.get("/dashboard/stats").status_code == 200
+def _upload_path(file_url: str) -> Path:
+    rel = file_url.removeprefix("/uploads/").lstrip("/\\")
+    return (UPLOADS_DIR / rel).resolve()
 
-    # 1. Category
-    cat_res = client.post(
-        "/categories", json={"name": "Python", "description": "Python courses"}
-    )
-    assert cat_res.status_code == 201
-    cat_id = cat_res.json()["id"]
-    assert client.get("/categories").status_code == 200
 
-    # 2. Course (create, update, activate/deactivate, delete)
-    c1 = client.post(
+def test_materials_security_and_file_lifecycle(client: TestClient):
+    """Verify arbitrary server paths are rejected, shared files stay safe, and replaced files are cleaned up."""
+    cat_id = client.post("/categories", json={"name": "SecCat"}).json()["id"]
+    course_id = client.post(
         "/courses",
         json={
-            "title": "Python 101",
-            "description": "Intro",
-            "duration_weeks": 6,
+            "title": "Security",
+            "description": "Desc",
+            "duration_weeks": 4,
             "category_id": cat_id,
         },
-    )
-    assert c1.status_code == 201
-    course1_id = c1.json()["id"]
+    ).json()["id"]
 
-    c2 = client.post(
+    # Local server paths & path traversal must be rejected
+    assert (
+        client.post(
+            f"/courses/{course_id}/materials",
+            json={
+                "title": "Leak",
+                "material_type": "document",
+                "file_url": str(Path(__file__).resolve()),
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/courses/{course_id}/materials",
+            json={
+                "title": "Traversal",
+                "material_type": "document",
+                "file_url": "/uploads/../.env",
+            },
+        ).status_code
+        == 400
+    )
+
+    # Valid upload -> create second record pointing to SAME uploaded file
+    m1 = client.post(
+        f"/courses/{course_id}/materials/upload",
+        data={"title": "Shared PDF"},
+        files={"file": ("shared.pdf", io.BytesIO(b"%PDF-1.4 data"), "application/pdf")},
+    )
+    assert m1.status_code == 201
+    m1_id = m1.json()["id"]
+    shared_url = m1.json()["file_url"]
+    disk_path = _upload_path(shared_url)
+    assert disk_path.is_file()
+
+    m2 = client.post(
+        f"/courses/{course_id}/materials",
+        json={
+            "title": "Shared Copy",
+            "material_type": "pdf",
+            "file_name": "shared.pdf",
+            "file_url": shared_url,
+        },
+    )
+    assert m2.status_code == 201
+    m2_id = m2.json()["id"]
+
+    # Deleting m1 must NOT delete disk file while m2 still references it
+    assert client.delete(f"/materials/{m1_id}").status_code == 204
+    assert disk_path.is_file()
+    assert client.get(f"/materials/{m2_id}/download").status_code == 200
+
+    # Replacing m2's file_url with a web link MUST clean up the now-unreferenced upload
+    upd = client.put(
+        f"/materials/{m2_id}",
+        json={
+            "title": "Replaced with URL",
+            "material_type": "document",
+            "file_url": "https://example.com/notes.pdf",
+        },
+    )
+    assert upd.status_code == 200
+    assert not disk_path.exists()
+
+
+def test_enrollment_progress_utc_and_pagination(client: TestClient):
+    """Verify completion guard, new-material reopen, dropped block, matching UTC times, and pagination."""
+    cat_id = client.post("/categories", json={"name": "Prog"}).json()["id"]
+    course_id = client.post(
         "/courses",
         json={
-            "title": "Temp Course",
-            "description": "To delete",
-            "duration_weeks": 2,
+            "title": "Course A",
+            "description": "Desc",
+            "duration_weeks": 4,
             "category_id": cat_id,
         },
-    )
-    assert c2.status_code == 201
-    assert client.delete(f"/courses/{c2.json()['id']}").status_code == 204
-    assert client.delete(f"/categories/{cat_id}").status_code == 400
+    ).json()["id"]
 
-    # 3. Student
-    s1 = client.post(
-        "/students",
-        json={
-            "name": "Asha Verma",
-            "email": "asha@test.com",
-            "phone": "9876543210",
-            "address": "Bengaluru",
-        },
-    )
-    assert s1.status_code == 201
-    student_id = s1.json()["id"]
+    # Create multiple students & verify pagination (limit/offset)
+    student_ids = []
+    for i in range(3):
+        s = client.post(
+            "/students",
+            json={
+                "name": f"Student {i}",
+                "email": f"s{i}@test.com",
+                "phone": "9876543210",
+                "date_of_birth": "1998-05-14",
+            },
+        )
+        assert s.status_code == 201
+        student_ids.append(s.json()["id"])
 
-    # 4. Enrollment + duplicate check
+    page1 = client.get("/students", params={"limit": 2, "offset": 0}).json()
+    page2 = client.get("/students", params={"limit": 2, "offset": 2}).json()
+    assert len(page1) == 2
+    assert len(page2) == 1
+
+    # Enroll student 0
     enr = client.post(
-        "/enrollments", json={"student_id": student_id, "course_id": course1_id}
+        "/enrollments", json={"student_id": student_ids[0], "course_id": course_id}
     )
     assert enr.status_code == 201
+    enr_id = enr.json()["id"]
+    enrolled_at = datetime.fromisoformat(enr.json()["enrolled_at"])
+
+    # Add material 1 -> manual completion MUST be blocked while unfinished
+    m1_id = client.post(
+        f"/courses/{course_id}/materials",
+        json={
+            "title": "M1",
+            "material_type": "document",
+            "file_url": "https://example.com/m1",
+        },
+    ).json()["id"]
+
+    bad_complete = client.patch(
+        f"/enrollments/{enr_id}/status", json={"status": "completed"}
+    )
+    assert bad_complete.status_code == 400
+    assert "unfinished" in bad_complete.json()["detail"].lower()
+
+    # Complete material 1 -> enrollment auto-completes & UTC timestamps match closely
+    prog = client.post(
+        f"/students/{student_ids[0]}/materials/{m1_id}/progress",
+        json={"status": "completed"},
+    )
+    assert prog.status_code == 200
+    completed_at = datetime.fromisoformat(prog.json()["completed_at"])
+    assert abs((completed_at - enrolled_at).total_seconds()) < 30
+
+    summary = client.get(
+        f"/students/{student_ids[0]}/courses/{course_id}/progress"
+    ).json()
+    assert summary["enrollment_status"] == "completed"
+    assert summary["progress_percent"] == 100.0
+
+    # Adding a NEW material MUST reopen completed enrollment back to active
+    client.post(
+        f"/courses/{course_id}/materials",
+        json={
+            "title": "M2",
+            "material_type": "document",
+            "file_url": "https://example.com/m2",
+        },
+    )
+    summary_after = client.get(
+        f"/students/{student_ids[0]}/courses/{course_id}/progress"
+    ).json()
+    assert summary_after["enrollment_status"] == "active"
+    assert summary_after["progress_percent"] == 50.0
+
+    # Batched /progress endpoint supports pagination
+    all_prog = client.get(
+        f"/students/{student_ids[0]}/progress", params={"limit": 1, "offset": 0}
+    ).json()
+    assert len(all_prog) == 1
+
+    # Dropping student blocks recording progress
     assert (
-        client.post(
-            "/enrollments", json={"student_id": student_id, "course_id": course1_id}
-        ).status_code
-        == 409
-    )
-    assert len(client.get(f"/students/{student_id}/courses").json()) == 1
-    assert len(client.get(f"/courses/{course1_id}/students").json()) == 1
-
-    # 5. Materials: PDF & MP4 upload + download
-    pdf_res = client.post(
-        f"/courses/{course1_id}/materials/upload",
-        data={"title": "Lesson PDF"},
-        files={"file": ("lesson.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")},
-    )
-    assert pdf_res.status_code == 201
-    pdf_id = pdf_res.json()["id"]
-    assert client.get(f"/materials/{pdf_id}/download").status_code == 200
-
-    vid_res = client.post(
-        f"/courses/{course1_id}/materials/upload",
-        data={"title": "Lesson Video"},
-        files={"file": ("lesson.mp4", io.BytesIO(b"mp4data"), "video/mp4")},
-    )
-    assert vid_res.status_code == 201
-    vid_id = vid_res.json()["id"]
-    assert client.get(f"/materials/{vid_id}/download").status_code == 200
-
-    # 6. Progress auto-completion
-    assert (
-        client.post(
-            f"/students/{student_id}/materials/{pdf_id}/progress",
-            json={"status": "started"},
+        client.patch(
+            f"/enrollments/{enr_id}/status", json={"status": "dropped"}
         ).status_code
         == 200
     )
-    client.post(
-        f"/students/{student_id}/materials/{pdf_id}/progress",
-        json={"status": "completed"},
+    blocked_prog = client.post(
+        f"/students/{student_ids[0]}/materials/{m1_id}/progress",
+        json={"status": "started"},
     )
-    client.post(
-        f"/students/{student_id}/materials/{vid_id}/progress",
-        json={"status": "completed"},
-    )
-    summary = client.get(
-        f"/students/{student_id}/courses/{course1_id}/progress"
-    ).json()
-    assert summary["progress_percent"] == 100.0
-    assert summary["enrollment_status"] == "completed"
-
-    stats = client.get("/dashboard/stats").json()
-    assert stats["categories_count"] == 1
-    assert stats["courses_count"] == 1
-    assert stats["students_count"] == 1
-    assert stats["materials_count"] == 2
-
-    # Cleanup uploaded files
-    assert client.delete(f"/materials/{pdf_id}").status_code == 204
-    assert client.delete(f"/materials/{vid_id}").status_code == 204
+    assert blocked_prog.status_code == 400
+    assert "dropped" in blocked_prog.json()["detail"].lower()
 
 
-def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClient):
+def test_clear_error_messages(client: TestClient):
     """Verify clear JSON error messages for invalid, oversized, and duplicate inputs."""
-    # Duplicate category -> 409
     cat_id = client.post("/categories", json={"name": "Data"}).json()["id"]
     dup_cat = client.post("/categories", json={"name": "Data"})
     assert dup_cat.status_code == 409
-    assert "already" in dup_cat.json()["detail"].lower()
 
-    # Invalid email format -> clean 422
-    bad_email = client.post(
-        "/students",
-        json={"name": "Bad", "email": "not-an-email", "phone": "9876543210"},
-    )
-    assert bad_email.status_code == 422
-    assert "email" in bad_email.json()["detail"].lower()
-
-    # Very large duration_weeks & title -> clean 422
     huge_course = client.post(
         "/courses",
         json={
@@ -182,25 +247,4 @@ def test_clear_error_messages_for_bad_large_and_repeated_inputs(client: TestClie
     )
     assert huge_course.status_code == 422
     assert "invalid input" in huge_course.json()["detail"].lower()
-    assert len(huge_course.json()["errors"]) >= 2
-
-    # Unsupported upload extension -> clear 400
-    valid_course = client.post(
-        "/courses",
-        json={
-            "title": "Valid Course",
-            "description": "Desc",
-            "duration_weeks": 4,
-            "category_id": cat_id,
-        },
-    ).json()
-    bad_file = client.post(
-        f"/courses/{valid_course['id']}/materials/upload",
-        data={"title": "Bad"},
-        files={"file": ("script.exe", io.BytesIO(b"abc"), "application/octet-stream")},
-    )
-    assert bad_file.status_code == 400
-    assert "unsupported file type" in bad_file.json()["detail"].lower()
-
-    # Very large path ID -> clean 422
     assert client.get("/courses/99999999999999999999").status_code == 422

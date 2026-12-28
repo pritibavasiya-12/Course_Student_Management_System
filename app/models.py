@@ -1,5 +1,7 @@
 """SQLAlchemy ORM models for the Course & Student Management System."""
 
+from datetime import datetime, timezone
+
 from sqlalchemy import (
     Boolean,
     Column,
@@ -10,11 +12,15 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    func,
 )
 from sqlalchemy.orm import relationship
 
 from .database import Base
+
+
+def utc_now() -> datetime:
+    """Return current UTC timestamp (naive) for consistent cross-DB comparisons."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Category(Base):
@@ -62,7 +68,7 @@ class Student(Base):
     address = Column(Text, nullable=True)
     date_of_birth = Column(Date, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
     enrollments = relationship("Enrollment", back_populates="student")
     progress_records = relationship("MaterialProgress", back_populates="student")
@@ -79,7 +85,7 @@ class Enrollment(Base):
     id = Column(Integer, primary_key=True)
     student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
     course_id = Column(Integer, ForeignKey("courses.id"), nullable=False)
-    enrolled_at = Column(DateTime, server_default=func.now(), nullable=False)
+    enrolled_at = Column(DateTime, default=utc_now, nullable=False)
     status = Column(String(20), nullable=False, default="active")
 
     student = relationship("Student", back_populates="enrollments")
@@ -87,7 +93,7 @@ class Enrollment(Base):
 
 
 class Material(Base):
-    """Learning material attached to a course (PDF, doc, image, video, or URL)."""
+    """Learning material attached to a course (PDF, doc, image, video, or web URL)."""
 
     __tablename__ = "materials"
 
@@ -98,7 +104,7 @@ class Material(Base):
     material_type = Column(String(20), nullable=False)
     file_name = Column(String(255), nullable=True)
     file_url = Column(String(500), nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
 
     course = relationship("Course", back_populates="materials")
     progress_records = relationship(
