@@ -22,6 +22,7 @@ Every piece of logic lives in **exactly one place** — nothing is duplicated:
 - **Input validation (`app/schemas.py`):** Length caps (`max_length`), numeric bounds (`duration_weeks <= 520`, `id <= 2147483647`), email format regex, and `Literal` enums prevent malformed or huge inputs before touching PostgreSQL.
 - **Database constraints (`app/models.py`):** Unique constraints on `categories.name`, `students.email`, `(student_id, course_id)`, and `(student_id, material_id)` prevent duplicates even under concurrent requests.
 - **Global handlers (`app/errors.py`):** Converts `RequestValidationError`, `IntegrityError`, `DataError`, and unexpected exceptions into consistent JSON responses without crashing or leaking stack traces.
+- **Transaction Rollback (`app/database.py`, `app/crud.py`):** `get_db()` automatically calls `db.rollback()` when any exception occurs during a request, and `_commit_or_rollback()` ensures multi-step writes (such as adding a material and reopening completed enrollments) succeed or revert together as one atomic unit.
 
 ---
 

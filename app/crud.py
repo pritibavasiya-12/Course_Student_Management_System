@@ -8,6 +8,18 @@ from sqlalchemy.orm import Session, joinedload
 from . import models, schemas
 
 
+def _commit_or_rollback(db: Session, instance=None):
+    """Commit the active transaction, rolling back to the previous state if anything fails."""
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    if instance is not None:
+        db.refresh(instance)
+    return instance
+
+
 # ---------- Categories ----------
 
 
@@ -15,9 +27,7 @@ def create_category(db: Session, data: schemas.CategoryCreate):
     """Create and persist a new course category."""
     category = models.Category(**data.model_dump())
     db.add(category)
-    db.commit()
-    db.refresh(category)
-    return category
+    return _commit_or_rollback(db, category)
 
 
 def get_categories(db: Session, limit: int = 50, offset: int = 0):
@@ -284,7 +294,7 @@ def count_course_material_completion(
 
 
 def create_material(db: Session, course_id: int, data: schemas.MaterialCreate):
-    """Create a learning material and reopen any previously completed enrollments."""
+    """Create a learning material and reopen completed enrollments in one atomic transaction."""
     material = models.Material(course_id=course_id, **data.model_dump())
     db.add(material)
     # Adding a new material means previously completed enrollments have unfinished work.
@@ -296,9 +306,7 @@ def create_material(db: Session, course_id: int, data: schemas.MaterialCreate):
         )
         .values(status="active")
     )
-    db.commit()
-    db.refresh(material)
-    return material
+    return _commit_or_rollback(db, material)
 
 
 def get_course_materials(

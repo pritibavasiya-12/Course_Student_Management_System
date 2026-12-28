@@ -21,9 +21,12 @@ class Base(DeclarativeBase):
 
 
 def get_db():
-    """Open one database session per request and close it afterwards."""
+    """Open one database session per request, roll back on error, and close afterwards."""
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
