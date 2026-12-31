@@ -23,9 +23,12 @@ def inject_custom_css() -> None:
             max-width: 1280px;
         }
 
-        /* Hide default Streamlit footer and menu */
+        /* Hide default Streamlit footer, menu, and "Press Enter to submit form" hints */
         #MainMenu { visibility: hidden; }
         footer { visibility: hidden; }
+        div[data-testid="InputInstructions"] {
+            display: none !important;
+        }
         header[data-testid="stHeader"] {
             background: rgba(241, 245, 249, 0.85);
             backdrop-filter: blur(8px);
