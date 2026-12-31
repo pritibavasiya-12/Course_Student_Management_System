@@ -36,34 +36,57 @@ def get_users(db: Session, limit: int = 50, offset: int = 0):
 
 
 def create_user(db: Session, data: schemas.UserRegister) -> models.User:
-    """Create a user account; auto-creates or links a Student profile for normal users."""
+    """Create a normal student user account and auto-create or link its Student profile."""
     user = models.User(
         name=data.name,
         email=data.email.lower(),
         password_hash=security.hash_password(data.password),
-        role=data.role,
+        role="user",
     )
     db.add(user)
     _commit_or_rollback(db, user)
 
-    if user.role == "user":
-        existing_student = get_student_by_email(db, user.email)
-        if existing_student is not None:
-            if existing_student.user_id is None:
-                existing_student.user_id = user.id
-                _commit_or_rollback(db, existing_student)
-        else:
-            student = models.Student(
-                user_id=user.id,
-                name=user.name,
-                email=user.email,
-                phone=data.phone or "0000000000",
-                address=data.address,
-            )
-            db.add(student)
-            _commit_or_rollback(db, student)
+    existing_student = get_student_by_email(db, user.email)
+    if existing_student is not None:
+        if existing_student.user_id is None:
+            existing_student.user_id = user.id
+            _commit_or_rollback(db, existing_student)
+    else:
+        student = models.Student(
+            user_id=user.id,
+            name=user.name,
+            email=user.email,
+            phone=data.phone or "0000000000",
+            address=data.address,
+        )
+        db.add(student)
+        _commit_or_rollback(db, student)
 
     return user
+
+
+def create_or_update_admin(
+    db: Session, name: str, email: str, password: str
+) -> models.User:
+    """Create a new Admin account or promote/reset password for an existing email."""
+    normalized = email.strip().lower()
+    existing = get_user_by_email(db, normalized)
+    if existing is not None:
+        existing.name = name.strip()
+        existing.password_hash = security.hash_password(password)
+        existing.role = "admin"
+        existing.is_active = True
+        return _commit_or_rollback(db, existing)
+
+    admin = models.User(
+        name=name.strip(),
+        email=normalized,
+        password_hash=security.hash_password(password),
+        role="admin",
+        is_active=True,
+    )
+    db.add(admin)
+    return _commit_or_rollback(db, admin)
 
 
 # ---------- Categories ----------

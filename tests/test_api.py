@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import crud
 from app.database import Base, get_db
 from app.main import app
 from app.routers.materials import UPLOADS_DIR
@@ -42,12 +43,25 @@ def _hdr(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _register(client: TestClient, name: str, email: str, role: str, password: str = "secret123"):
+def _register_student(client: TestClient, name: str, email: str, password: str = "secret123"):
     resp = client.post(
         "/auth/register",
-        json={"name": name, "email": email, "password": password, "role": role},
+        json={"name": name, "email": email, "password": password},
     )
     assert resp.status_code == 201, resp.text
+    assert resp.json()["user"]["role"] == "user"
+    return resp.json()
+
+
+def _create_admin_token(client: TestClient, name: str, email: str, password: str = "secret123"):
+    db = TestingSessionLocal()
+    try:
+        crud.create_or_update_admin(db, name=name, email=email, password=password)
+    finally:
+        db.close()
+    resp = client.post("/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["user"]["role"] == "admin"
     return resp.json()
 
 
@@ -68,9 +82,16 @@ def test_jwt_auth_and_admin_user_rbac(client: TestClient):
     assert client.get("/students").status_code == 401
     assert client.get("/dashboard/stats").status_code == 401
 
-    admin = _register(client, "Admin", "admin@test.com", "admin")
-    u1 = _register(client, "User One", "u1@test.com", "user")
-    u2 = _register(client, "User Two", "u2@test.com", "user")
+    admin = _create_admin_token(client, "Admin", "admin@test.com")
+    # Even if someone tries sending role="admin" to /auth/register, role is forced to "user"
+    escalation = client.post(
+        "/auth/register",
+        json={"name": "User One", "email": "u1@test.com", "password": "secret123", "role": "admin"},
+    )
+    assert escalation.status_code == 201
+    assert escalation.json()["user"]["role"] == "user"
+    u1 = escalation.json()
+    u2 = _register_student(client, "User Two", "u2@test.com")
     a_hdr = _hdr(admin["access_token"])
     u1_hdr = _hdr(u1["access_token"])
     u2_hdr = _hdr(u2["access_token"])
@@ -232,7 +253,7 @@ def test_jwt_auth_and_admin_user_rbac(client: TestClient):
 
 def test_clear_error_messages_and_security(client: TestClient):
     """Verify clear error messages and rejection of arbitrary server paths."""
-    admin = _register(client, "Admin", "sec@test.com", "admin")
+    admin = _create_admin_token(client, "Admin", "sec@test.com")
     a_hdr = _hdr(admin["access_token"])
 
     cat_id = client.post("/categories", json={"name": "Sec"}, headers=a_hdr).json()["id"]

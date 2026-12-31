@@ -46,6 +46,8 @@ if st.session_state.get("auth_token") and not st.session_state.get("auth_user"):
 current_user = st.session_state.get("auth_user")
 
 if not current_user or not st.session_state.get("auth_token"):
+    if "auth_portal" not in st.session_state:
+        st.session_state["auth_portal"] = "Student Panel"
     with st.sidebar:
         st.markdown(
             """
@@ -53,12 +55,23 @@ if not current_user or not st.session_state.get("auth_token"):
                 <div class="sidebar-logo">🎓</div>
                 <div>
                     <div class="sidebar-title">CourseHub</div>
-                    <div class="sidebar-sub">Management Suite</div>
+                    <div class="sidebar-sub">Select Panel</div>
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
+        for portal_name in ("Student Panel", "Admin Panel"):
+            is_selected = st.session_state["auth_portal"] == portal_name
+            if st.button(
+                portal_name,
+                key=f"portal_{portal_name}",
+                type="primary" if is_selected else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["auth_portal"] = portal_name
+                st.rerun()
+
         api_online = api.check_health()
         dot_class = "dot-online" if api_online else "dot-offline"
         status_text = "API Online" if api_online else "API Offline"

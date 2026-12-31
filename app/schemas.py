@@ -12,7 +12,7 @@ UserRole = Literal["admin", "user"]
 
 
 class UserRegister(BaseModel):
-    """Data needed to register a new user account."""
+    """Data needed for public student/user registration (role is always 'user')."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -21,7 +21,6 @@ class UserRegister(BaseModel):
         min_length=3, max_length=150, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
     )
     password: str = Field(min_length=6, max_length=128)
-    role: UserRole = "user"
     phone: str | None = Field(default=None, min_length=7, max_length=30)
     address: str | None = Field(default=None, max_length=1000)
 
