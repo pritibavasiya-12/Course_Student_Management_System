@@ -71,7 +71,7 @@ def render():
         "Course Material Management",
         "Upload files/videos (saved in File Manager under uploads/) or add web links."
         if role == "admin"
-        else "Access and download learning materials for your enrolled courses.",
+        else "",
         icon="📁",
     )
 

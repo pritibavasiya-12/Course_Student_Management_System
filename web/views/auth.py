@@ -10,7 +10,6 @@ def render():
     if portal == "Admin Panel":
         render_page_header(
             "Admin Panel — Sign In",
-            "Admin accounts are managed privately via CLI (python -m app.create_admin).",
         )
         _, center_col, _ = st.columns([1, 2, 1])
         with center_col:
@@ -38,7 +37,6 @@ def render():
     # Student Panel (Login + public Registration without any role dropdown)
     render_page_header(
         "Student Panel",
-        "Sign in or register a student account to browse courses, access materials, and track progress.",
     )
 
     _, center_col, _ = st.columns([1, 2, 1])

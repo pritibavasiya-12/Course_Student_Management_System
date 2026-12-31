@@ -12,7 +12,7 @@ def render():
         "Course Management",
         "Create courses, assign categories, update details, and control availability."
         if role == "admin"
-        else "Browse available courses and enroll directly.",
+        else "",
         icon="📚",
     )
 

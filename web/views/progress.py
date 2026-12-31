@@ -10,7 +10,7 @@ def render():
 
     render_page_header(
         "Student Progress Tracking",
-        "Monitor started and completed learning materials and track overall course completion.",
+        "",
         icon="📈",
     )
 
