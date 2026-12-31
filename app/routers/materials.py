@@ -1,15 +1,26 @@
-"""Course learning material endpoints — web links and chunked uploads ONLY (no arbitrary server paths)."""
+"""Course learning material endpoints — saved cleanly in uploads/ (File Manager) with Admin/User RBAC."""
 
 import mimetypes
+import re
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from .. import crud, schemas
+from .. import crud, models, schemas, security
 from ..database import get_db
 from ..deps import find_course, find_material
 
@@ -47,6 +58,15 @@ ALLOWED_VIDEO_EXTENSIONS = {
 CHUNK_SIZE = 1024 * 1024  # 1 MB chunks to avoid loading large files into RAM
 MAX_DOC_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 MAX_VIDEO_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
+
+
+def _safe_filename(original_name: str) -> str:
+    """Keep the original name readable in File Manager while removing unsafe characters."""
+    stem = Path(original_name).stem
+    ext = Path(original_name).suffix.lower()
+    cleaned_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "file"
+    short_id = uuid.uuid4().hex[:8]
+    return f"{short_id}_{cleaned_stem[:80]}{ext}"
 
 
 def _resolve_managed_upload(file_url: str) -> Path | None:
@@ -91,6 +111,54 @@ def _delete_upload_if_unused(db: Session, file_url: str) -> None:
         target.unlink(missing_ok=True)
 
 
+def _ensure_enrolled_or_admin(
+    db: Session, course_id: int, user: models.User
+) -> None:
+    """Admins can read any course's materials; normal users must be enrolled."""
+    if user.role == "admin":
+        return
+    student = security.get_student_profile_for_user(db, user)
+    if student is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Enroll in this course to access learning materials.",
+        )
+    enrollment = crud.get_enrollment_by_student_and_course(db, student.id, course_id)
+    if enrollment is None or enrollment.status == "dropped":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Enroll in this course to access learning materials.",
+        )
+
+
+def _user_from_header_or_query(
+    authorization: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> models.User:
+    """Accept Bearer JWT header or ?token= query param (for browser download/video playback)."""
+    raw_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_token = authorization.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user_id = security.decode_access_token(raw_token)
+    user = db.get(models.User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or inactive user account. Please sign in again.",
+        )
+    return user
+
+
 @router.post(
     "/courses/{course_id}/materials",
     response_model=schemas.MaterialResponse,
@@ -99,9 +167,10 @@ def _delete_upload_if_unused(db: Session, file_url: str) -> None:
 def add_material(
     data: schemas.MaterialCreate,
     course=Depends(find_course),
+    _admin: models.User = Depends(security.require_admin),
     db: Session = Depends(get_db),
 ):
-    """Add a learning material using a web link (http/https) or managed upload reference."""
+    """Add a learning material using a web link or managed upload (Admin only)."""
     _validate_material_reference(data.file_url)
     return crud.create_material(db, course.id, data)
 
@@ -117,9 +186,10 @@ async def upload_material(
     material_type: str | None = Form(default=None),
     file: UploadFile = File(...),
     course=Depends(find_course),
+    _admin: models.User = Depends(security.require_admin),
     db: Session = Depends(get_db),
 ):
-    """Stream an uploaded document, image, or video file to uploads/ in 1 MB chunks."""
+    """Stream an uploaded document, image, or video to uploads/ in File Manager (Admin only)."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Uploaded file must have a filename.")
 
@@ -149,7 +219,7 @@ async def upload_material(
     if final_type not in {"pdf", "document", "image", "video", "video_link"}:
         final_type = detected_type
 
-    stored_name = f"{uuid.uuid4().hex}{ext}"
+    stored_name = _safe_filename(original_name)
     destination = target_dir / stored_name
 
     total_written = 0
@@ -199,21 +269,33 @@ def list_course_materials(
     course=Depends(find_course),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: models.User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List paginated learning materials for a course."""
+    """List paginated learning materials (Admin or enrolled User)."""
+    _ensure_enrolled_or_admin(db, course.id, current_user)
     return crud.get_course_materials(db, course.id, limit=limit, offset=offset)
 
 
 @router.get("/materials/{material_id}", response_model=schemas.MaterialResponse)
-def view_material(material=Depends(find_material)):
-    """Get metadata for a single learning material."""
+def view_material(
+    material=Depends(find_material),
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Get metadata for a single learning material (Admin or enrolled User)."""
+    _ensure_enrolled_or_admin(db, material.course_id, current_user)
     return material
 
 
 @router.get("/materials/{material_id}/download")
-def download_material(material=Depends(find_material)):
-    """Download or stream an uploaded file strictly inside uploads/ (never arbitrary server paths)."""
+def download_material(
+    material=Depends(find_material),
+    current_user: models.User = Depends(_user_from_header_or_query),
+    db: Session = Depends(get_db),
+):
+    """Download or stream an uploaded file strictly inside uploads/ (Admin or enrolled User)."""
+    _ensure_enrolled_or_admin(db, material.course_id, current_user)
     file_path = _resolve_managed_upload(material.file_url)
     if file_path is None:
         raise HTTPException(
@@ -232,9 +314,10 @@ def download_material(material=Depends(find_material)):
 def update_material(
     data: schemas.MaterialCreate,
     material=Depends(find_material),
+    _admin: models.User = Depends(security.require_admin),
     db: Session = Depends(get_db),
 ):
-    """Update material metadata and safely delete any replaced upload no longer referenced."""
+    """Update material metadata and safely clean up replaced uploads (Admin only)."""
     _validate_material_reference(data.file_url)
     old_url = material.file_url
     updated = crud.update_material(db, material, data)
@@ -244,8 +327,12 @@ def update_material(
 
 
 @router.delete("/materials/{material_id}", status_code=204)
-def delete_material(material=Depends(find_material), db: Session = Depends(get_db)):
-    """Delete a material record and remove its uploaded file ONLY if no other record uses it."""
+def delete_material(
+    material=Depends(find_material),
+    _admin: models.User = Depends(security.require_admin),
+    db: Session = Depends(get_db),
+):
+    """Delete a material record and remove its uploaded file if unused (Admin only)."""
     old_url = material.file_url
     crud.delete_material(db, material)
     _delete_upload_if_unused(db, old_url)

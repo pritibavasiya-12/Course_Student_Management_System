@@ -5,30 +5,44 @@ from web.styles import render_kpi_card, render_page_header
 
 
 def render():
+    user = st.session_state["auth_user"]
+    role = user["role"]
+
     render_page_header(
         "Student Progress Tracking",
         "Monitor started and completed learning materials and track overall course completion.",
         icon="📈",
     )
 
-    ok_s, students = api.get_data("/students", params={"limit": 200})
-    if not ok_s:
-        st.error(students)
-        return
-    if not students:
-        st.warning("Register a student first in the Students page.")
-        return
-
-    with st.container(border=True):
-        c1, c2, c3 = st.columns([2, 1, 1])
-        with c1:
-            student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
-            sel_student = st.selectbox("Select Student", list(student_map.keys()))
-            student_id = student_map[sel_student]
+    if role != "admin":
+        student_id = user.get("student_id")
+        if not student_id:
+            st.warning("No student profile linked to this account.")
+            return
+        c2, c3 = st.columns(2)
         with c2:
             page_size = st.selectbox("Courses / Page", [5, 10, 20, 50], index=1)
         with c3:
             page = st.number_input("Page", min_value=1, value=1, step=1)
+    else:
+        ok_s, students = api.get_data("/students", params={"limit": 200})
+        if not ok_s:
+            st.error(students)
+            return
+        if not students:
+            st.warning("Register a student first in the Students page.")
+            return
+
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            with c1:
+                student_map = {f"{s['id']} - {s['name']}": s["id"] for s in students}
+                sel_student = st.selectbox("Select Student", list(student_map.keys()))
+                student_id = student_map[sel_student]
+            with c2:
+                page_size = st.selectbox("Courses / Page", [5, 10, 20, 50], index=1)
+            with c3:
+                page = st.number_input("Page", min_value=1, value=1, step=1)
 
     ok, summaries = api.get_data(
         f"/students/{student_id}/progress",

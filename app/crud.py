@@ -5,7 +5,7 @@ from collections import defaultdict
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
-from . import models, schemas
+from . import models, schemas, security
 
 
 def _commit_or_rollback(db: Session, instance=None):
@@ -18,6 +18,52 @@ def _commit_or_rollback(db: Session, instance=None):
     if instance is not None:
         db.refresh(instance)
     return instance
+
+
+# ---------- Users & Auth ----------
+
+
+def get_user_by_email(db: Session, email: str):
+    """Fetch a user account by lowercase email."""
+    return db.scalar(select(models.User).where(models.User.email == email.lower()))
+
+
+def get_users(db: Session, limit: int = 50, offset: int = 0):
+    """List paginated user accounts ordered by ID."""
+    return db.scalars(
+        select(models.User).order_by(models.User.id).limit(limit).offset(offset)
+    ).all()
+
+
+def create_user(db: Session, data: schemas.UserRegister) -> models.User:
+    """Create a user account; auto-creates or links a Student profile for normal users."""
+    user = models.User(
+        name=data.name,
+        email=data.email.lower(),
+        password_hash=security.hash_password(data.password),
+        role=data.role,
+    )
+    db.add(user)
+    _commit_or_rollback(db, user)
+
+    if user.role == "user":
+        existing_student = get_student_by_email(db, user.email)
+        if existing_student is not None:
+            if existing_student.user_id is None:
+                existing_student.user_id = user.id
+                _commit_or_rollback(db, existing_student)
+        else:
+            student = models.Student(
+                user_id=user.id,
+                name=user.name,
+                email=user.email,
+                phone=data.phone or "0000000000",
+                address=data.address,
+            )
+            db.add(student)
+            _commit_or_rollback(db, student)
+
+    return user
 
 
 # ---------- Categories ----------

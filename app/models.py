@@ -23,6 +23,22 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+class User(Base):
+    """Registered user account supporting 'admin' and normal 'user' roles."""
+
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(150), nullable=False)
+    email = Column(String(150), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(20), nullable=False, default="user")  # admin, user
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    student_profile = relationship("Student", back_populates="user", uselist=False)
+
+
 class Category(Base):
     """Course category grouping related courses (e.g., Python, Web Dev, AI/ML)."""
 
@@ -62,6 +78,7 @@ class Student(Base):
     __tablename__ = "students"
 
     id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=True)
     name = Column(String(150), nullable=False)
     email = Column(String(150), unique=True, nullable=False)
     phone = Column(String(30), nullable=False)
@@ -70,6 +87,7 @@ class Student(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
+    user = relationship("User", back_populates="student_profile")
     enrollments = relationship("Enrollment", back_populates="student")
     progress_records = relationship("MaterialProgress", back_populates="student")
 

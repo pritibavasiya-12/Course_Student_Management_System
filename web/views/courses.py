@@ -5,9 +5,14 @@ from web.styles import render_kpi_card, render_page_header
 
 
 def render():
+    user = st.session_state["auth_user"]
+    role = user["role"]
+
     render_page_header(
         "Course Management",
-        "Create courses, assign categories, update details, and control availability.",
+        "Create courses, assign categories, update details, and control availability."
+        if role == "admin"
+        else "Browse available courses and enroll directly.",
         icon="📚",
     )
 
@@ -18,48 +23,53 @@ def render():
 
     cat_options = {f"{c['id']} - {c['name']}": c["id"] for c in categories}
 
-    with st.expander("➕ Add New Course", expanded=False):
-        if not cat_options:
-            st.warning("Create a category first in the Categories page.")
-        else:
-            with st.form("create_course_form", clear_on_submit=True):
-                col_a, col_b = st.columns([2, 1])
-                with col_a:
-                    title = st.text_input("Course Title", placeholder="e.g., FastAPI Fundamentals")
-                with col_b:
-                    duration_weeks = st.number_input(
-                        "Duration (weeks)", min_value=1, max_value=520, value=6
-                    )
-                category_label = st.selectbox("Category", list(cat_options.keys()))
-                description = st.text_area("Description", height=90)
-                if st.form_submit_button("Create Course", type="primary"):
-                    ok_c, res = api.post_data(
-                        "/courses",
-                        {
-                            "title": title,
-                            "description": description,
-                            "duration_weeks": int(duration_weeks),
-                            "category_id": cat_options[category_label],
-                        },
-                    )
-                    if ok_c:
-                        st.success(f"Created course '{res['title']}' (ID: {res['id']})")
-                        st.rerun()
-                    else:
-                        st.error(res)
+    if role == "admin":
+        with st.expander("➕ Add New Course", expanded=False):
+            if not cat_options:
+                st.warning("Create a category first in the Categories page.")
+            else:
+                with st.form("create_course_form", clear_on_submit=True):
+                    col_a, col_b = st.columns([2, 1])
+                    with col_a:
+                        title = st.text_input("Course Title", placeholder="e.g., FastAPI Fundamentals")
+                    with col_b:
+                        duration_weeks = st.number_input(
+                            "Duration (weeks)", min_value=1, max_value=520, value=6
+                        )
+                    category_label = st.selectbox("Category", list(cat_options.keys()))
+                    description = st.text_area("Description", height=90)
+                    if st.form_submit_button("Create Course", type="primary"):
+                        ok_c, res = api.post_data(
+                            "/courses",
+                            {
+                                "title": title,
+                                "description": description,
+                                "duration_weeks": int(duration_weeks),
+                                "category_id": cat_options[category_label],
+                            },
+                        )
+                        if ok_c:
+                            st.success(f"Created course '{res['title']}' (ID: {res['id']})")
+                            st.rerun()
+                        else:
+                            st.error(res)
+        st.write("")
 
-    st.write("")
     with st.container(border=True):
         f1, f2 = st.columns(2)
         with f1:
-            status_filter = st.selectbox("Filter by Status", ["All", "Active", "Inactive"])
+            if role == "admin":
+                status_filter = st.selectbox("Filter by Status", ["All", "Active", "Inactive"])
+            else:
+                status_filter = "Active"
+                st.text_input("Status Filter", value="Active Courses", disabled=True)
         with f2:
             cat_filter_choices = {"All": None, **cat_options}
             cat_filter_label = st.selectbox(
                 "Filter by Category", list(cat_filter_choices.keys())
             )
 
-        params = {}
+        params = {"limit": 100}
         if status_filter == "Active":
             params["is_active"] = "true"
         elif status_filter == "Inactive":
@@ -82,7 +92,7 @@ def render():
         st.write("")
         st.subheader("Course Catalog")
         if not courses:
-            st.info("No courses found. Add one using the form above.")
+            st.info("No courses found.")
             return
 
         rows = [
@@ -98,6 +108,26 @@ def render():
         ]
         st.dataframe(rows, use_container_width=True, hide_index=True)
 
+    # Normal User self-enrollment
+    if role != "admin":
+        student_id = user.get("student_id")
+        if student_id:
+            with st.container(border=True):
+                st.subheader("Enroll in a Course")
+                course_map = {f"{c['id']} - {c['title']}": c["id"] for c in courses}
+                chosen = st.selectbox("Select Course to Enroll", list(course_map.keys()))
+                if st.button("📝 Enroll Now", type="primary"):
+                    ok_e, res_e = api.post_data(
+                        "/enrollments",
+                        {"student_id": student_id, "course_id": course_map[chosen]},
+                    )
+                    if ok_e:
+                        st.success("Enrolled successfully! Open Materials to access course files.")
+                    else:
+                        st.error(res_e)
+        return
+
+    # Admin Course Management
     with st.container(border=True):
         st.subheader("Update Course, Toggle Status or Delete")
         course_map = {f"{c['id']} - {c['title']}": c for c in courses}

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from .errors import register_exception_handlers
 from .routers import (
+    auth as auth_router,
     categories,
     courses,
     dashboard,
@@ -16,15 +17,17 @@ from .routers import (
 app = FastAPI(
     title="Course & Student Management API",
     description=(
-        "Modular FastAPI + PostgreSQL backend with Alembic migrations, "
-        "streaming file/video uploads, transaction rollback safety, and clear error handling."
+        "Modular FastAPI + PostgreSQL backend with JWT authentication, "
+        "Admin/User role-based access control, Alembic migrations, "
+        "file-manager uploads, and clear validation error handling."
     ),
-    version="2.3.0",
+    version="2.4.0",
 )
 
 register_exception_handlers(app)
 
 app.include_router(dashboard.router)
+app.include_router(auth_router.router)
 app.include_router(categories.router)
 app.include_router(courses.router)
 app.include_router(students.router)

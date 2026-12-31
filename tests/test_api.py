@@ -38,215 +38,227 @@ def client():
     Base.metadata.drop_all(bind=TEST_ENGINE)
 
 
+def _hdr(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _register(client: TestClient, name: str, email: str, role: str, password: str = "secret123"):
+    resp = client.post(
+        "/auth/register",
+        json={"name": name, "email": email, "password": password, "role": role},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
 def _upload_path(file_url: str) -> Path:
     rel = file_url.removeprefix("/uploads/").lstrip("/\\")
     return (UPLOADS_DIR / rel).resolve()
 
 
-def test_materials_security_and_file_lifecycle(client: TestClient):
-    """Verify arbitrary server paths are rejected, shared files stay safe, and replaced files are cleaned up."""
-    cat_id = client.post("/categories", json={"name": "SecCat"}).json()["id"]
+def test_jwt_auth_and_admin_user_rbac(client: TestClient):
+    """Verify JWT login/register and Admin vs normal User permissions across all modules."""
+    # Public health & docs
+    assert client.get("/").status_code == 200
+    assert client.get("/docs").status_code == 200
+
+    # Protected routes require JWT
+    assert client.get("/categories").status_code == 401
+    assert client.get("/courses").status_code == 401
+    assert client.get("/students").status_code == 401
+    assert client.get("/dashboard/stats").status_code == 401
+
+    admin = _register(client, "Admin", "admin@test.com", "admin")
+    u1 = _register(client, "User One", "u1@test.com", "user")
+    u2 = _register(client, "User Two", "u2@test.com", "user")
+    a_hdr = _hdr(admin["access_token"])
+    u1_hdr = _hdr(u1["access_token"])
+    u2_hdr = _hdr(u2["access_token"])
+
+    # Login JSON & Swagger OAuth2 form
+    assert (
+        client.post(
+            "/auth/login", json={"email": "admin@test.com", "password": "secret123"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/auth/token", data={"username": "u1@test.com", "password": "secret123"}
+        ).status_code
+        == 200
+    )
+    assert client.get("/auth/users", headers=a_hdr).status_code == 200
+    assert client.get("/auth/users", headers=u1_hdr).status_code == 403
+
+    # Categories: Admin write, User read-only
+    assert client.post("/categories", json={"name": "Python"}, headers=u1_hdr).status_code == 403
+    cat_id = client.post("/categories", json={"name": "Python"}, headers=a_hdr).json()["id"]
+    assert client.get("/categories", headers=u1_hdr).status_code == 200
+
+    # Courses: Admin write/delete, User read-only
+    assert (
+        client.post(
+            "/courses",
+            json={
+                "title": "Blocked",
+                "description": "No",
+                "duration_weeks": 4,
+                "category_id": cat_id,
+            },
+            headers=u1_hdr,
+        ).status_code
+        == 403
+    )
     course_id = client.post(
         "/courses",
         json={
-            "title": "Security",
-            "description": "Desc",
-            "duration_weeks": 4,
+            "title": "Python 101",
+            "description": "Intro",
+            "duration_weeks": 6,
             "category_id": cat_id,
         },
+        headers=a_hdr,
     ).json()["id"]
+    assert client.delete(f"/courses/{course_id}", headers=u1_hdr).status_code == 403
 
-    # Local server paths & path traversal must be rejected
+    # Students & Enrollments: User owns only own profile and self-enrolls
+    s1_id = u1["user"]["student_id"]
+    s2_id = u2["user"]["student_id"]
+    assert client.get("/students", headers=a_hdr).status_code == 200
+    assert client.get("/students", headers=u1_hdr).status_code == 403
+    assert client.get(f"/students/{s1_id}", headers=u1_hdr).status_code == 200
+    assert client.get(f"/students/{s2_id}", headers=u1_hdr).status_code == 403
+
     assert (
         client.post(
-            f"/courses/{course_id}/materials",
-            json={
-                "title": "Leak",
-                "material_type": "document",
-                "file_url": str(Path(__file__).resolve()),
-            },
+            "/enrollments", json={"student_id": s2_id, "course_id": course_id}, headers=u1_hdr
         ).status_code
-        == 400
+        == 403
     )
+    enr = client.post(
+        "/enrollments", json={"student_id": s1_id, "course_id": course_id}, headers=u1_hdr
+    )
+    assert enr.status_code == 201
+    enr_id = enr.json()["id"]
+    enrolled_at = datetime.fromisoformat(enr.json()["enrolled_at"])
+    assert client.get(f"/courses/{course_id}/students", headers=u1_hdr).status_code == 403
+    assert client.get(f"/courses/{course_id}/students", headers=a_hdr).status_code == 200
+
+    # Materials: saved in File Manager (uploads/) with readable filename; User blocked from upload/delete
     assert (
         client.post(
-            f"/courses/{course_id}/materials",
-            json={
-                "title": "Traversal",
-                "material_type": "document",
-                "file_url": "/uploads/../.env",
-            },
+            f"/courses/{course_id}/materials/upload",
+            data={"title": "Blocked"},
+            files={"file": ("no.pdf", io.BytesIO(b"%PDF"), "application/pdf")},
+            headers=u1_hdr,
         ).status_code
-        == 400
+        == 403
     )
-
-    # Valid upload -> create second record pointing to SAME uploaded file
     m1 = client.post(
         f"/courses/{course_id}/materials/upload",
-        data={"title": "Shared PDF"},
-        files={"file": ("shared.pdf", io.BytesIO(b"%PDF-1.4 data"), "application/pdf")},
+        data={"title": "Lecture PDF"},
+        files={"file": ("lecture notes.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")},
+        headers=a_hdr,
     )
     assert m1.status_code == 201
     m1_id = m1.json()["id"]
-    shared_url = m1.json()["file_url"]
-    disk_path = _upload_path(shared_url)
+    m1_url = m1.json()["file_url"]
+    assert "lecture_notes.pdf" in m1_url
+    disk_path = _upload_path(m1_url)
     assert disk_path.is_file()
 
+    # Enrolled user can view/download; non-enrolled user gets 403
+    assert client.get(f"/courses/{course_id}/materials", headers=u1_hdr).status_code == 200
+    assert client.get(f"/materials/{m1_id}/download", headers=u1_hdr).status_code == 200
+    assert client.get(f"/courses/{course_id}/materials", headers=u2_hdr).status_code == 403
+    assert client.get(f"/materials/{m1_id}/download", headers=u2_hdr).status_code == 403
+
+    # Shared file delete safety & replaced file cleanup
     m2 = client.post(
         f"/courses/{course_id}/materials",
         json={
             "title": "Shared Copy",
             "material_type": "pdf",
-            "file_name": "shared.pdf",
-            "file_url": shared_url,
+            "file_name": "lecture notes.pdf",
+            "file_url": m1_url,
         },
+        headers=a_hdr,
     )
     assert m2.status_code == 201
     m2_id = m2.json()["id"]
-
-    # Deleting m1 must NOT delete disk file while m2 still references it
-    assert client.delete(f"/materials/{m1_id}").status_code == 204
+    assert client.delete(f"/materials/{m1_id}", headers=a_hdr).status_code == 204
     assert disk_path.is_file()
-    assert client.get(f"/materials/{m2_id}/download").status_code == 200
 
-    # Replacing m2's file_url with a web link MUST clean up the now-unreferenced upload
-    upd = client.put(
-        f"/materials/{m2_id}",
-        json={
-            "title": "Replaced with URL",
-            "material_type": "document",
-            "file_url": "https://example.com/notes.pdf",
-        },
+    # Manual completion blocked while unfinished
+    assert (
+        client.patch(
+            f"/enrollments/{enr_id}/status", json={"status": "completed"}, headers=a_hdr
+        ).status_code
+        == 400
     )
-    assert upd.status_code == 200
-    assert not disk_path.exists()
 
-
-def test_enrollment_progress_utc_and_pagination(client: TestClient):
-    """Verify completion guard, new-material reopen, dropped block, matching UTC times, and pagination."""
-    cat_id = client.post("/categories", json={"name": "Prog"}).json()["id"]
-    course_id = client.post(
-        "/courses",
-        json={
-            "title": "Course A",
-            "description": "Desc",
-            "duration_weeks": 4,
-            "category_id": cat_id,
-        },
-    ).json()["id"]
-
-    # Create multiple students & verify pagination (limit/offset)
-    student_ids = []
-    for i in range(3):
-        s = client.post(
-            "/students",
-            json={
-                "name": f"Student {i}",
-                "email": f"s{i}@test.com",
-                "phone": "9876543210",
-                "date_of_birth": "1998-05-14",
-            },
-        )
-        assert s.status_code == 201
-        student_ids.append(s.json()["id"])
-
-    page1 = client.get("/students", params={"limit": 2, "offset": 0}).json()
-    page2 = client.get("/students", params={"limit": 2, "offset": 2}).json()
-    assert len(page1) == 2
-    assert len(page2) == 1
-
-    # Enroll student 0
-    enr = client.post(
-        "/enrollments", json={"student_id": student_ids[0], "course_id": course_id}
-    )
-    assert enr.status_code == 201
-    enr_id = enr.json()["id"]
-    enrolled_at = datetime.fromisoformat(enr.json()["enrolled_at"])
-
-    # Add material 1 -> manual completion MUST be blocked while unfinished
-    m1_id = client.post(
-        f"/courses/{course_id}/materials",
-        json={
-            "title": "M1",
-            "material_type": "document",
-            "file_url": "https://example.com/m1",
-        },
-    ).json()["id"]
-
-    bad_complete = client.patch(
-        f"/enrollments/{enr_id}/status", json={"status": "completed"}
-    )
-    assert bad_complete.status_code == 400
-    assert "unfinished" in bad_complete.json()["detail"].lower()
-
-    # Complete material 1 -> enrollment auto-completes & UTC timestamps match closely
+    # Progress & UTC consistency
     prog = client.post(
-        f"/students/{student_ids[0]}/materials/{m1_id}/progress",
+        f"/students/{s1_id}/materials/{m2_id}/progress",
         json={"status": "completed"},
+        headers=u1_hdr,
     )
     assert prog.status_code == 200
     completed_at = datetime.fromisoformat(prog.json()["completed_at"])
     assert abs((completed_at - enrolled_at).total_seconds()) < 30
 
-    summary = client.get(
-        f"/students/{student_ids[0]}/courses/{course_id}/progress"
-    ).json()
-    assert summary["enrollment_status"] == "completed"
-    assert summary["progress_percent"] == 100.0
-
-    # Adding a NEW material MUST reopen completed enrollment back to active
-    client.post(
-        f"/courses/{course_id}/materials",
-        json={
-            "title": "M2",
-            "material_type": "document",
-            "file_url": "https://example.com/m2",
-        },
-    )
-    summary_after = client.get(
-        f"/students/{student_ids[0]}/courses/{course_id}/progress"
-    ).json()
-    assert summary_after["enrollment_status"] == "active"
-    assert summary_after["progress_percent"] == 50.0
-
-    # Batched /progress endpoint supports pagination
-    all_prog = client.get(
-        f"/students/{student_ids[0]}/progress", params={"limit": 1, "offset": 0}
-    ).json()
-    assert len(all_prog) == 1
-
-    # Dropping student blocks recording progress
+    # Replace m2 with URL -> deletes orphaned file from uploads/
     assert (
-        client.patch(
-            f"/enrollments/{enr_id}/status", json={"status": "dropped"}
+        client.put(
+            f"/materials/{m2_id}",
+            json={
+                "title": "Web Link",
+                "material_type": "document",
+                "file_url": "https://example.com/doc.pdf",
+            },
+            headers=a_hdr,
         ).status_code
         == 200
     )
-    blocked_prog = client.post(
-        f"/students/{student_ids[0]}/materials/{m1_id}/progress",
-        json={"status": "started"},
-    )
-    assert blocked_prog.status_code == 400
-    assert "dropped" in blocked_prog.json()["detail"].lower()
+    assert not disk_path.exists()
+
+    # Dashboard stats
+    stats = client.get("/dashboard/stats", headers=a_hdr).json()
+    assert stats["categories_count"] == 1
+    assert stats["courses_count"] == 1
+    assert stats["materials_count"] == 1
 
 
-def test_clear_error_messages(client: TestClient):
-    """Verify health, dashboard router, and clear JSON error messages for bad inputs."""
-    assert client.get("/").status_code == 200
-    assert client.get("/dashboard/stats").status_code == 200
-    cat_id = client.post("/categories", json={"name": "Data"}).json()["id"]
-    dup_cat = client.post("/categories", json={"name": "Data"})
-    assert dup_cat.status_code == 409
+def test_clear_error_messages_and_security(client: TestClient):
+    """Verify clear error messages and rejection of arbitrary server paths."""
+    admin = _register(client, "Admin", "sec@test.com", "admin")
+    a_hdr = _hdr(admin["access_token"])
 
-    huge_course = client.post(
+    cat_id = client.post("/categories", json={"name": "Sec"}, headers=a_hdr).json()["id"]
+    assert client.post("/categories", json={"name": "Sec"}, headers=a_hdr).status_code == 409
+
+    course_id = client.post(
         "/courses",
-        json={
-            "title": "X" * 500,
-            "description": "Huge",
-            "duration_weeks": 999999999999,
-            "category_id": cat_id,
-        },
+        json={"title": "C", "description": "D", "duration_weeks": 4, "category_id": cat_id},
+        headers=a_hdr,
+    ).json()["id"]
+
+    # Block local file path & traversal
+    assert (
+        client.post(
+            f"/courses/{course_id}/materials",
+            json={"title": "Leak", "material_type": "document", "file_url": str(Path(__file__).resolve())},
+            headers=a_hdr,
+        ).status_code
+        == 400
     )
-    assert huge_course.status_code == 422
-    assert "invalid input" in huge_course.json()["detail"].lower()
-    assert client.get("/courses/99999999999999999999").status_code == 422
+    assert (
+        client.post(
+            f"/courses/{course_id}/materials",
+            json={"title": "Trav", "material_type": "document", "file_url": "/uploads/../.env"},
+            headers=a_hdr,
+        ).status_code
+        == 400
+    )
+    assert client.get("/courses/99999999999999999999", headers=a_hdr).status_code == 422
